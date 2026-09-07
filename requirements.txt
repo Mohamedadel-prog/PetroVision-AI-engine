@@ -1,0 +1,10 @@
+fastapi
+uvicorn
+pydantic
+opencv-python-headless
+torch
+torchvision
+ultralytics
+transformers
+pillow
+websockets
