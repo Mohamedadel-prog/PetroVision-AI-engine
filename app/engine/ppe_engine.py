@@ -103,7 +103,7 @@ class PetroVisionUltimateEngine:
             missing = []
             if not has_helmet: missing.append("Helmet")
             if not has_vest: missing.append("Vest")
-            label = f"ID:{track_id} | VIOLATION (No {' & '.join(missing)})" # <- رجعنا تفاصيل المخالفة
+            label = f"ID:{track_id} | VIOLATION (No {' & '.join(missing)})" 
             text_color = (255, 255, 255)
 
         overlay = img.copy()
@@ -153,7 +153,7 @@ class PetroVisionUltimateEngine:
     def process_video(self, input_path, output_path):
         cap = cv2.VideoCapture(input_path)
         if not cap.isOpened():
-            raise ValueError(f"❌ Cannot open video: {input_path}")
+            raise ValueError(f"Cannot open video: {input_path}")
 
         width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
         height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
@@ -162,6 +162,9 @@ class PetroVisionUltimateEngine:
 
         fourcc = cv2.VideoWriter_fourcc(*'mp4v')
         out = cv2.VideoWriter(output_path, fourcc, fps, (width, height))
+
+        # --- Comprehensive worker tracking log---
+        worker_tracking_stats = {}
 
         for _ in tqdm(range(total_frames), desc="Backend Processing"):
             ret, raw_frame = cap.read()
@@ -215,11 +218,16 @@ class PetroVisionUltimateEngine:
                                 if self._verify_with_clip(vest_crop):
                                     has_vest = True
                                     worker_vest_box = (px1_ppe, py1_ppe, px2_ppe, py2_ppe)
+ 
+                    if track_id not in worker_tracking_stats:
+                        worker_tracking_stats[track_id] = {'pass': 0, 'violation': 0}
 
                     if has_helmet and has_vest:
                         pass_ids.append(track_id)
+                        worker_tracking_stats[track_id]['pass'] += 1  
                     else:
                         violation_ids.append(track_id)
+                        worker_tracking_stats[track_id]['violation'] += 1 
 
                     self._draw_premium_ui(frame, text_canvas, smoothed_box, track_id, has_helmet, has_vest, worker_helmet_box, worker_vest_box)
 
@@ -232,12 +240,29 @@ class PetroVisionUltimateEngine:
         
         cap.release()
         out.release()
+        
+      
+        final_pass_ids = []
+        final_violation_ids = []
+        MIN_FRAMES_THRESHOLD = 15  
+
+        for tid, stats in worker_tracking_stats.items():
+            total_seen = stats['pass'] + stats['violation']
+            
+            if total_seen < MIN_FRAMES_THRESHOLD:
+                continue 
+
+            if stats['pass'] >= stats['violation']:
+                final_pass_ids.append(tid)
+            else:
+                final_violation_ids.append(tid)
+
         return {
-            "total_workers": len(pass_ids) + len(violation_ids),
-            "pass_count": len(pass_ids),
-            "violation_count": len(violation_ids),
-            "pass_ids": pass_ids,
-            "violation_ids": violation_ids
+            "total_workers": len(final_pass_ids) + len(final_violation_ids),
+            "pass_count": len(final_pass_ids),
+            "violation_count": len(final_violation_ids),
+            "pass_ids": final_pass_ids,
+            "violation_ids": final_violation_ids
         }
 
     def process_frame(self, frame):
@@ -310,9 +335,3 @@ class PetroVisionUltimateEngine:
             "violation_ids": violation_ids
         }
         return frame, stats
- 
-      
- 
- 
- 
-  

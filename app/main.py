@@ -4,6 +4,9 @@ import time
 import base64
 import multiprocessing as mp
 from fastapi import FastAPI, Query, HTTPException
+from fastapi import File, UploadFile
+import shutil
+import uuid
 from fastapi.responses import StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
@@ -98,10 +101,36 @@ async def stream_video(source: str = Query(..., description="Enter 0 or RTSP lin
         media_type="multipart/x-mixed-replace; boundary=frame"
     )
 
-class VideoRequest(BaseModel):
-    input_path: str      
-    output_filename: str 
 
 @app.post("/api/v1/analyze/video", tags=["Video Processing"])
-async def analyze_video(request: VideoRequest):
-    return {"detail": "Offline processing requires a separate engine instance in this architecture."}
+async def analyze_video(file: UploadFile = File(...)):
+ 
+    temp_input_path = f"temp_{file.filename}"
+    with open(temp_input_path, "wb") as buffer:
+        shutil.copyfileobj(file.file, buffer)
+ 
+    unique_id = str(uuid.uuid4())[:8]
+    output_filename = f"outputs/processed_{unique_id}_{file.filename}"
+
+    try:
+        print(f"[Offline Processing] User uploaded: {file.filename}")
+        
+    
+        weights_loc = "app/models/weights/best.pt"
+        offline_engine = PetroVisionUltimateEngine(ppe_weights=weights_loc)
+        
+        stats = offline_engine.process_video(temp_input_path, output_filename)
+        
+    
+        return {
+            "status": "success",
+            "message": "Video processed successfully.",
+            "download_url": f"/{output_filename}",
+            "statistics": stats
+        }
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+    finally:
+        
+        if os.path.exists(temp_input_path):
+            os.remove(temp_input_path)
