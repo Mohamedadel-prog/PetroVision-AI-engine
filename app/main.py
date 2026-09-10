@@ -1,62 +1,107 @@
 import os
 import cv2
-import numpy as np
+import time
 import base64
-from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
+import multiprocessing as mp
+from fastapi import FastAPI, Query, HTTPException
+from fastapi.responses import StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from app.engine.ppe_engine import PetroVisionUltimateEngine
 
-app = FastAPI(title="PetroVision 360 API", version="1.0")
+app = FastAPI(title="PetroVision 360 API - Enterprise Edition", version="1.0")
 
 os.makedirs("outputs", exist_ok=True)
 app.mount("/outputs", StaticFiles(directory="outputs"), name="outputs")
 
-print("⏳ Initializing AI Engine in Memory...")
-engine = PetroVisionUltimateEngine(ppe_weights="app/models/weights/best.pt")
+# 1. Set up the Multiprocessing Manager for data exchange between processes
+manager = mp.Manager()
+shared_data = manager.dict({
+    'raw_frame': None,           
+    'latest_annotated': None,    
+    'is_running': True         
+})
+
+def ai_worker_process(shared_dict, weights_path):
+    """
+    This worker runs in an isolated process (occupying a separate CPU core).
+    It analyzes frames with maximum accuracy and updates the results without blocking the live stream.
+    """
+    print("[AI Core] Booting Ultimate Engine in isolated process...")
+    # The model is loaded here inside its dedicated process to avoid GIL bottlenecks
+    engine = PetroVisionUltimateEngine(ppe_weights=weights_path)
+    print("[AI Core] Engine Loaded and Ready!")
+    
+    while shared_dict['is_running']:
+        current_frame = shared_dict['raw_frame']
+        
+        if current_frame is not None:
+            # Process the frame with maximum accuracy
+            # The model takes its full required time here without freezing the video stream
+            processed, _ = engine.process_frame(current_frame.copy())
+            
+            # Update the shared dictionary with the latest annotated frame ready for display
+            shared_dict['latest_annotated'] = processed
+        else:
+            # Short sleep to release the CPU if no frame is available yet
+            time.sleep(0.01)
+
+# 2. Start the AI worker process in the background on application startup
+@app.on_event("startup")
+def startup_event():
+    global ai_process
+    weights_loc = "app/models/weights/best.pt"
+    ai_process = mp.Process(target=ai_worker_process, args=(shared_data, weights_loc))
+    ai_process.daemon = True
+    ai_process.start()
+
+@app.on_event("shutdown")
+def shutdown_event():
+    shared_data['is_running'] = False
+    if ai_process.is_alive():
+        ai_process.join(timeout=2)
+
+def generate_live_stream(source):
+    """
+    High-speed camera stream: 
+    Displays the video smoothly and overlays the latest available AI results asynchronously.
+    """
+    if isinstance(source, str) and source.isdigit():
+        source = int(source)
+        
+    cap = cv2.VideoCapture(source)
+    
+    while cap.isOpened():
+        success, frame = cap.read()
+        if not success:
+            break
+            
+        # 1. Send the raw frame immediately to the isolated AI engine
+        shared_data['raw_frame'] = frame
+        
+        # 2. Display the latest annotated frame; if not available, show the raw frame
+        annotated = shared_data.get('latest_annotated')
+        display_frame = annotated if annotated is not None else frame
+        
+        # 3. Encode the image quickly and yield it to the HTTP stream
+        ret, buffer = cv2.imencode('.jpg', display_frame)
+        if ret:
+            yield (b'--frame\r\n'
+                   b'Content-Type: image/jpeg\r\n\r\n' + buffer.tobytes() + b'\r\n')
+               
+    cap.release()
+
+@app.get("/api/v1/stream", tags=["Live Streaming"])
+async def stream_video(source: str = Query(..., description="Enter 0 or RTSP link")):
+    return StreamingResponse(
+        generate_live_stream(source), 
+        media_type="multipart/x-mixed-replace; boundary=frame"
+    )
 
 class VideoRequest(BaseModel):
     input_path: str      
     output_filename: str 
 
-@app.post("/api/v1/analyze/video")
+@app.post("/api/v1/analyze/video", tags=["Video Processing"])
 async def analyze_video(request: VideoRequest):
-    """(Endpoint 1) is designed for processing recorded videos."""
-    if not os.path.exists(request.input_path):
-        raise HTTPException(status_code=404, detail="Input video not found")
-        
-    output_path = f"outputs/{request.output_filename}"
-    try:
-        stats = engine.process_video(request.input_path, output_path)
-        return {"status": "success", "stats": stats, "video_url": f"/outputs/{request.output_filename}"}
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
-
-@app.websocket("/ws/analyze/live")
-async def analyze_live(websocket: WebSocket):
-    """(Endpoint 2) is designed for real-time processing of live webcam streams."""
-    await websocket.accept()
-    try:
-        while True:
-            # 1. Receiving the image from the webcam
-            data = await websocket.receive_text()
-            
-            # 2. Decode the image so that OpenCV can understand it.
-            encoded_data = data.split(',')[1] if ',' in data else data
-            nparr = np.frombuffer(base64.b64decode(encoded_data), np.uint8)
-            frame = cv2.imdecode(nparr, cv2.IMREAD_COLOR)
-            
-            # 3. Processing the instantaneous frame
-            processed_frame, stats = engine.process_frame(frame)
-            
-            # 4. Re-encrypt the image to return it to the browser.
-            _, buffer = cv2.imencode('.jpg', processed_frame)
-            response_b64 = base64.b64encode(buffer).decode('utf-8')
-            
-            #5. Send the drawn image and statistics
-            await websocket.send_json({
-                "image": f"data:image/jpeg;base64,{response_b64}",
-                "stats": stats
-            })
-    except WebSocketDisconnect:
-        print("⚠️ Client disconnected from live stream.")
+    return {"detail": "Offline processing requires a separate engine instance in this architecture."}

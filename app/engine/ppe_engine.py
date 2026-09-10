@@ -9,13 +9,13 @@ from transformers import CLIPProcessor, CLIPModel
 
 class PetroVisionUltimateEngine:
     def __init__(self, ppe_weights):
-        print("🧠 Booting LEVEL 5 Backend-Optimized Engine with Enhanced HUD...")
+        print("Booting LEVEL 5 Backend-Optimized Engine with Enhanced HUD...")
         self.device = "cuda" if torch.cuda.is_available() else "cpu"
         
         self.pose_model = YOLO("yolov8n-pose.pt")
         self.ppe_model = RTDETR(ppe_weights)
         
-        print("👁️ Loading CLIP Foundation Model...")
+        print("Loading CLIP Foundation Model...")
         self.clip_model = CLIPModel.from_pretrained("openai/clip-vit-base-patch32").to(self.device)
         self.clip_processor = CLIPProcessor.from_pretrained("openai/clip-vit-base-patch32")
         
