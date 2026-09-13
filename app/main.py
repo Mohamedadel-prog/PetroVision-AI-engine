@@ -10,7 +10,7 @@ import uuid
 from fastapi.responses import StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
-from app.engine.ppe_engine import PetroVisionUltimateEngine
+from app.engine.core_engine import PetroVisionUltimateEngine
 
 app = FastAPI(title="PetroVision 360 API - Enterprise Edition", version="1.0")
 

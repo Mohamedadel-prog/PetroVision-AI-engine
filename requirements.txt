@@ -9,3 +9,4 @@ transformers
 pillow
 websockets
 python-multipart
+lapx>=0.5.5
