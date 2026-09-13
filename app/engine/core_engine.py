@@ -14,17 +14,40 @@ class PetroVisionUltimateEngine:
     def __init__(self, ppe_weights):
         print("Booting LEVEL 5 Unified Engine (PPE + Fall Detection)...")
         self.device = "cuda" if torch.cuda.is_available() else "cpu"
-        
-        self.pose_model = YOLO("yolov8n-pose.pt")
-        self.ppe_model = RTDETR(ppe_weights)
-        
+        self.use_half = self.device == "cuda"  # FP16 inference only makes sense on CUDA
+
+        self.pose_model = self._load_detection_model(YOLO, "yolov8n-pose.pt")
+        self.ppe_model = self._load_detection_model(RTDETR, ppe_weights)
+
         print("Loading CLIP Foundation Model...")
         self.clip_model = CLIPModel.from_pretrained("openai/clip-vit-base-patch32").to(self.device)
+        if self.use_half:
+            self.clip_model = self.clip_model.half()
+        self.clip_model.eval()
         self.clip_processor = CLIPProcessor.from_pretrained("openai/clip-vit-base-patch32")
         self.prompts = [
             "a highly reflective safety vest with bright colors and reflective strips",
             "a casual plain white or yellow t-shirt without any reflective safety lines"
         ]
+
+        # --- Speed Optimization Config ---
+        # RTDETR (PPE) is the most expensive per-frame cost after CLIP. Since helmets/vests
+        # don't relocate meaningfully in ~100-150ms, we only run it every PPE_STRIDE frames
+        # and reuse the last known boxes on the skipped frames (pose tracking still runs
+        # every frame so fall detection and box smoothing stay real-time).
+        self.PPE_STRIDE = 4
+        self._ppe_cache = {
+            "boxes": np.empty((0, 4)),
+            "classes": np.empty((0,)),
+            "confs": np.empty((0,)),
+        }
+        # CLIP is the single biggest cost per candidate box. We only re-verify a given
+        # tracked worker's vest every CLIP_RECHECK_INTERVAL frames instead of every frame,
+        # and when we do run it, all candidates in the frame go through in ONE batched
+        # forward pass instead of one-by-one.
+        self.CLIP_RECHECK_INTERVAL = 20
+        self.vest_cache = {}  # track_id -> {"result": bool, "last_checked": int}
+        self._live_frame_counter = 0  # frame index for process_frame() (live stream mode)
         
         # --- PPE Config ---
         self.ui_scale = 0.9
@@ -47,6 +70,26 @@ class PetroVisionUltimateEngine:
         self.worker_history = {} 
         self.baseline_heights = {}
         self.incident_reports = []
+
+    @staticmethod
+    def _load_detection_model(model_class, weights_path):
+        """
+        Prefers a pre-exported TensorRT engine (2-5x faster on NVIDIA GPUs) or ONNX model
+        if one exists next to the .pt weights, otherwise falls back to the raw checkpoint.
+
+        Export once per deployment target (do this in your Docker build / CI, not per-request):
+            YOLO("yolov8n-pose.pt").export(format="engine", half=True, imgsz=640)
+            RTDETR(ppe_weights).export(format="engine", half=True, imgsz=640)
+        This produces a "*.engine" file next to the weights that Ultralytics will load
+        transparently through the same YOLO()/RTDETR() constructor.
+        """
+        base, _ = os.path.splitext(weights_path)
+        for ext in (".engine", ".onnx"):
+            candidate = base + ext
+            if os.path.exists(candidate):
+                print(f"[Engine] Found optimized weights, loading: {candidate}")
+                return model_class(candidate)
+        return model_class(weights_path)
 
     def _angle_from_vertical(self, top_point, bottom_point):
         dx = abs(float(bottom_point[0]) - float(top_point[0]))
@@ -93,14 +136,43 @@ class PetroVisionUltimateEngine:
         else:
             return "Standing", box_height
 
-    def _verify_with_clip(self, frame_crop):
-        if frame_crop.size == 0 or frame_crop.shape[0] < 10 or frame_crop.shape[1] < 10: return False
-        rgb_crop = cv2.cvtColor(frame_crop, cv2.COLOR_BGR2RGB)
-        pil_img = Image.fromarray(rgb_crop)
-        inputs = self.clip_processor(text=self.prompts, images=pil_img, return_tensors="pt", padding=True).to(self.device)
+    def _verify_vests_batch(self, crops):
+        """
+        Runs CLIP ONCE for every candidate vest crop in the current frame, instead of
+        one HTTP-of-a-forward-pass per person. This is the single highest-leverage
+        change for FPS when there are multiple workers in frame, since a transformer
+        forward pass has near-fixed overhead regardless of batch size up to a point.
+        Returns a list[bool] aligned with the input `crops` list.
+        """
+        results = [False] * len(crops)
+        valid_idx, valid_imgs = [], []
+        for i, crop in enumerate(crops):
+            if crop is not None and crop.size != 0 and crop.shape[0] >= 10 and crop.shape[1] >= 10:
+                valid_idx.append(i)
+                valid_imgs.append(Image.fromarray(cv2.cvtColor(crop, cv2.COLOR_BGR2RGB)))
+
+        if not valid_imgs:
+            return results
+
+        inputs = self.clip_processor(
+            text=self.prompts, images=valid_imgs, return_tensors="pt", padding=True
+        ).to(self.device)
+        if self.use_half:
+            inputs["pixel_values"] = inputs["pixel_values"].half()
+
         with torch.no_grad():
-            probs = self.clip_model(**inputs).logits_per_image.softmax(dim=1).cpu().numpy()[0]
-        return probs[0] > probs[1]
+            probs = self.clip_model(**inputs).logits_per_image.softmax(dim=1).float().cpu().numpy()
+
+        for local_i, global_i in enumerate(valid_idx):
+            results[global_i] = bool(probs[local_i][0] > probs[local_i][1])
+        return results
+
+    def _get_cached_vest_result(self, track_id, frame_idx):
+        """Returns (needs_recheck: bool, cached_value: bool|None) for a tracked worker."""
+        entry = self.vest_cache.get(track_id)
+        if entry is None or (frame_idx - entry["last_checked"]) >= self.CLIP_RECHECK_INTERVAL:
+            return True, (entry["result"] if entry else False)
+        return False, entry["result"]
 
     def _enhance_lighting(self, frame):
         lab = cv2.cvtColor(frame, cv2.COLOR_BGR2LAB)
@@ -172,7 +244,7 @@ class PetroVisionUltimateEngine:
 
     def process_video(self, input_path, output_path):
         cap = cv2.VideoCapture(input_path)
-        if not cap.isOpened(): raise ValueError(f"❌ Cannot open video: {input_path}")
+        if not cap.isOpened(): raise ValueError(f"Cannot open video: {input_path}")
 
         width, height = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)), int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
         fps = int(cap.get(cv2.CAP_PROP_FPS)) or 30
@@ -189,14 +261,31 @@ class PetroVisionUltimateEngine:
             
             frame = np.array(raw_frame, copy=True)
             text_canvas = np.zeros((frame.shape[0], frame.shape[1], 3), dtype=np.uint8)
-            optimized_frame = self._enhance_lighting(frame)
-            
-            pose_res = self.pose_model.track(frame, persist=True, tracker="botsort.yaml", conf=0.30, verbose=False)[0]
-            ppe_res = self.ppe_model(optimized_frame, conf=min(self.CONF_HELMET, self.CONF_VEST), verbose=False)[0]
-            
-            ppe_boxes = ppe_res.boxes.xyxy.cpu().numpy()
-            ppe_classes = ppe_res.boxes.cls.cpu().numpy()
-            ppe_confs = ppe_res.boxes.conf.cpu().numpy()
+
+            # --- Stride: only re-run RTDETR (+ the CLAHE pre-pass it needs) every Nth
+            # frame. Pose/tracking still runs every frame so tracking IDs and fall
+            # detection remain frame-accurate; PPE boxes are simply reused between
+            # heavy frames since helmets/vests don't jump around in ~100ms.
+            run_ppe_this_frame = (frame_idx % self.PPE_STRIDE == 0)
+
+            pose_res = self.pose_model.track(
+                frame, persist=True, tracker="botsort.yaml", conf=0.30,
+                quantize=self.use_half, verbose=False
+            )[0]
+
+            if run_ppe_this_frame:
+                optimized_frame = self._enhance_lighting(frame)
+                ppe_res = self.ppe_model(
+                    optimized_frame, conf=min(self.CONF_HELMET, self.CONF_VEST),
+                    quantize=self.use_half, verbose=False
+                )[0]
+                self._ppe_cache["boxes"] = ppe_res.boxes.xyxy.cpu().numpy()
+                self._ppe_cache["classes"] = ppe_res.boxes.cls.cpu().numpy()
+                self._ppe_cache["confs"] = ppe_res.boxes.conf.cpu().numpy()
+
+            ppe_boxes = self._ppe_cache["boxes"]
+            ppe_classes = self._ppe_cache["classes"]
+            ppe_confs = self._ppe_cache["confs"]
 
             current_pass, current_violations, current_falls = 0, 0, 0
 
@@ -204,6 +293,10 @@ class PetroVisionUltimateEngine:
                 person_boxes = pose_res.boxes.xyxy.cpu().numpy()
                 track_ids = pose_res.boxes.id.int().cpu().tolist()
                 keypoints_data = pose_res.keypoints.xy.cpu().numpy()
+
+                # ---- Pass 1: geometry only (cheap) -> collect candidate vest crops ----
+                persons_meta = []
+                vest_crops_to_check, meta_needing_check = [], []
 
                 for index, (p_box, track_id) in enumerate(zip(person_boxes, track_ids)):
                     x1, y1, x2, y2 = map(int, p_box)
@@ -213,10 +306,10 @@ class PetroVisionUltimateEngine:
                         y1 = int((y1 * self.smooth_factor) + (py1 * (1 - self.smooth_factor)))
                         x2 = int((x2 * self.smooth_factor) + (px2 * (1 - self.smooth_factor)))
                         y2 = int((y2 * self.smooth_factor) + (py2 * (1 - self.smooth_factor)))
-                    
+
                     self.track_history[track_id] = (x1, y1, x2, y2)
                     smoothed_box = (x1, y1, x2, y2)
-                    
+
                     # --- Fall Detection Logic ---
                     keypoints = keypoints_data[index]
                     posture = "Unknown"
@@ -224,36 +317,63 @@ class PetroVisionUltimateEngine:
                         history = self.worker_history.setdefault(track_id, deque(maxlen=5))
                         history.append((keypoints[11][1] + keypoints[12][1]) / 2.0)
                         drop_speed = history[-1] - history[0] if len(history) >= 2 else 0.0
-                        
+
                         posture, box_height = self._classify_posture(keypoints, p_box, height, drop_speed, self.baseline_heights.get(track_id))
                         if posture == "Standing":
                             self.baseline_heights[track_id] = max(self.baseline_heights.get(track_id, 0), box_height)
 
-                    # --- PPE Detection Logic ---
-                    has_helmet, has_vest = False, False
-                    worker_helmet_box, worker_vest_box = None, None
+                    # --- PPE geometry matching (cheap: no CLIP here yet) ---
+                    has_helmet = False
+                    worker_helmet_box, candidate_vest_box = None, None
                     zones = self._get_worker_zones(smoothed_box)
-                    
+
                     for ppe_box, ppe_cls, conf in zip(ppe_boxes, ppe_classes, ppe_confs):
                         class_name = self.ppe_model.names[int(ppe_cls)]
                         px1_ppe, py1_ppe, px2_ppe, py2_ppe = map(int, ppe_box)
                         cy, cx = (py1_ppe + py2_ppe) / 2, (px1_ppe + px2_ppe) / 2
-                        
+
                         if zones['x_min'] <= cx <= zones['x_max']:
                             if cy <= zones['head_bottom'] and class_name == 'helmet' and conf >= self.CONF_HELMET:
                                 has_helmet = True; worker_helmet_box = (px1_ppe, py1_ppe, px2_ppe, py2_ppe)
                             elif zones['torso_top'] <= cy <= zones['torso_bottom'] and class_name == 'hi_vis' and conf >= self.CONF_VEST:
-                                if self._verify_with_clip(frame[max(0, py1_ppe):max(0, py2_ppe), max(0, px1_ppe):max(0, px2_ppe)]):
-                                    has_vest = True; worker_vest_box = (px1_ppe, py1_ppe, px2_ppe, py2_ppe)
+                                candidate_vest_box = (px1_ppe, py1_ppe, px2_ppe, py2_ppe)
 
-                    #  Update Smart Worker Record
+                    meta = {
+                        "track_id": track_id, "smoothed_box": smoothed_box, "posture": posture,
+                        "has_helmet": has_helmet, "helmet_box": worker_helmet_box,
+                        "vest_box": candidate_vest_box, "has_vest": False,
+                    }
+                    persons_meta.append(meta)
+
+                    if candidate_vest_box is not None:
+                        needs_check, cached_val = self._get_cached_vest_result(track_id, frame_idx)
+                        meta["has_vest"] = cached_val
+                        if needs_check:
+                            vx1, vy1, vx2, vy2 = candidate_vest_box
+                            crop = frame[max(0, vy1):max(0, vy2), max(0, vx1):max(0, vx2)]
+                            vest_crops_to_check.append(crop)
+                            meta_needing_check.append(meta)
+
+                # ---- One batched CLIP call for every worker that needs re-verification ----
+                if vest_crops_to_check:
+                    batch_results = self._verify_vests_batch(vest_crops_to_check)
+                    for meta, result in zip(meta_needing_check, batch_results):
+                        meta["has_vest"] = result
+                        self.vest_cache[meta["track_id"]] = {"result": result, "last_checked": frame_idx}
+
+                # ---- Pass 2: stats + drawing ----
+                for meta in persons_meta:
+                    track_id, posture = meta["track_id"], meta["posture"]
+                    has_helmet, has_vest = meta["has_helmet"], meta["has_vest"]
+                    smoothed_box = meta["smoothed_box"]
+
                     if track_id not in tracking_stats:
                         tracking_stats[track_id] = {'total': 0, 'helmet': 0, 'vest': 0, 'fall_frames': 0, 'screenshot_taken': False}
-                    
+
                     tracking_stats[track_id]['total'] += 1
                     if has_helmet: tracking_stats[track_id]['helmet'] += 1
                     if has_vest: tracking_stats[track_id]['vest'] += 1
-                    
+
                     if posture == "Falling":
                         tracking_stats[track_id]['fall_frames'] += 1
                         current_falls += 1
@@ -274,7 +394,7 @@ class PetroVisionUltimateEngine:
                     if has_helmet and has_vest: current_pass += 1
                     else: current_violations += 1
 
-                    self._draw_premium_ui(frame, text_canvas, smoothed_box, track_id, has_helmet, has_vest, worker_helmet_box, worker_vest_box, posture)
+                    self._draw_premium_ui(frame, text_canvas, smoothed_box, track_id, has_helmet, has_vest, meta["helmet_box"], meta["vest_box"], posture)
 
             self._draw_hud(frame, text_canvas, current_pass, current_violations, current_falls)
             mask = text_canvas != 0
@@ -316,20 +436,40 @@ class PetroVisionUltimateEngine:
 
     def process_frame(self, frame):
         """Processes a single frame for Live Stream Mode."""
-        # نفس منطق معالجة الفريم مفصول للبث المباشر (للحفاظ على السرعة)
+        frame_idx = self._live_frame_counter
+        self._live_frame_counter += 1
+
         text_canvas = np.zeros((frame.shape[0], frame.shape[1], 3), dtype=np.uint8)
-        optimized_frame = self._enhance_lighting(frame)
-        
-        pose_res = self.pose_model.track(frame, persist=True, tracker="botsort.yaml", conf=0.30, verbose=False)[0]
-        ppe_res = self.ppe_model(optimized_frame, conf=min(self.CONF_HELMET, self.CONF_VEST), verbose=False)[0]
-        
-        ppe_boxes, ppe_classes, ppe_confs = ppe_res.boxes.xyxy.cpu().numpy(), ppe_res.boxes.cls.cpu().numpy(), ppe_res.boxes.conf.cpu().numpy()
+        run_ppe_this_frame = (frame_idx % self.PPE_STRIDE == 0)
+
+        pose_res = self.pose_model.track(
+            frame, persist=True, tracker="botsort.yaml", conf=0.30,
+            half=self.use_half, verbose=False
+        )[0]
+
+        if run_ppe_this_frame:
+            optimized_frame = self._enhance_lighting(frame)
+            ppe_res = self.ppe_model(
+                optimized_frame, conf=min(self.CONF_HELMET, self.CONF_VEST),
+                half=self.use_half, verbose=False
+            )[0]
+            self._ppe_cache["boxes"] = ppe_res.boxes.xyxy.cpu().numpy()
+            self._ppe_cache["classes"] = ppe_res.boxes.cls.cpu().numpy()
+            self._ppe_cache["confs"] = ppe_res.boxes.conf.cpu().numpy()
+
+        ppe_boxes = self._ppe_cache["boxes"]
+        ppe_classes = self._ppe_cache["classes"]
+        ppe_confs = self._ppe_cache["confs"]
         current_pass, current_violations, current_falls = 0, 0, 0
 
         if pose_res.boxes is not None and pose_res.boxes.id is not None:
             person_boxes = pose_res.boxes.xyxy.cpu().numpy()
             track_ids = pose_res.boxes.id.int().cpu().tolist()
             keypoints_data = pose_res.keypoints.xy.cpu().numpy()
+
+            # ---- Pass 1: geometry only -> collect candidate vest crops ----
+            persons_meta = []
+            vest_crops_to_check, meta_needing_check = [], []
 
             for index, (p_box, track_id) in enumerate(zip(person_boxes, track_ids)):
                 x1, y1, x2, y2 = map(int, p_box)
@@ -340,7 +480,7 @@ class PetroVisionUltimateEngine:
                     x2 = int((x2 * self.smooth_factor) + (px2 * (1 - self.smooth_factor)))
                     y2 = int((y2 * self.smooth_factor) + (py2 * (1 - self.smooth_factor)))
                 self.track_history[track_id] = (x1, y1, x2, y2)
-                
+
                 keypoints, posture = keypoints_data[index], "Unknown"
                 if len(keypoints) >= 13 and np.all(keypoints[[5, 6, 11, 12], 0] > 0):
                     history = self.worker_history.setdefault(track_id, deque(maxlen=5))
@@ -348,25 +488,51 @@ class PetroVisionUltimateEngine:
                     drop_speed = history[-1] - history[0] if len(history) >= 2 else 0.0
                     posture, box_height = self._classify_posture(keypoints, p_box, frame.shape[0], drop_speed, self.baseline_heights.get(track_id))
                     if posture == "Standing": self.baseline_heights[track_id] = max(self.baseline_heights.get(track_id, 0), box_height)
-                
-                has_helmet, has_vest = False, False
-                worker_helmet_box, worker_vest_box = None, None
+
+                has_helmet = False
+                worker_helmet_box, candidate_vest_box = None, None
                 zones = self._get_worker_zones((x1, y1, x2, y2))
-                
+
                 for ppe_box, ppe_cls, conf in zip(ppe_boxes, ppe_classes, ppe_confs):
                     class_name, cy, cx = self.ppe_model.names[int(ppe_cls)], (ppe_box[1] + ppe_box[3]) / 2, (ppe_box[0] + ppe_box[2]) / 2
                     if zones['x_min'] <= cx <= zones['x_max']:
                         if cy <= zones['head_bottom'] and class_name == 'helmet' and conf >= self.CONF_HELMET:
                             has_helmet = True; worker_helmet_box = ppe_box
                         elif zones['torso_top'] <= cy <= zones['torso_bottom'] and class_name == 'hi_vis' and conf >= self.CONF_VEST:
-                            if self._verify_with_clip(frame[max(0, int(ppe_box[1])):max(0, int(ppe_box[3])), max(0, int(ppe_box[0])):max(0, int(ppe_box[2]))]):
-                                has_vest = True; worker_vest_box = ppe_box
+                            candidate_vest_box = ppe_box
+
+                meta = {
+                    "track_id": track_id, "box": (x1, y1, x2, y2), "posture": posture,
+                    "has_helmet": has_helmet, "helmet_box": worker_helmet_box,
+                    "vest_box": candidate_vest_box, "has_vest": False,
+                }
+                persons_meta.append(meta)
+
+                if candidate_vest_box is not None:
+                    needs_check, cached_val = self._get_cached_vest_result(track_id, frame_idx)
+                    meta["has_vest"] = cached_val
+                    if needs_check:
+                        vx1, vy1, vx2, vy2 = map(int, candidate_vest_box)
+                        crop = frame[max(0, vy1):max(0, vy2), max(0, vx1):max(0, vx2)]
+                        vest_crops_to_check.append(crop)
+                        meta_needing_check.append(meta)
+
+            # ---- One batched CLIP call for every worker needing re-verification ----
+            if vest_crops_to_check:
+                batch_results = self._verify_vests_batch(vest_crops_to_check)
+                for meta, result in zip(meta_needing_check, batch_results):
+                    meta["has_vest"] = result
+                    self.vest_cache[meta["track_id"]] = {"result": result, "last_checked": frame_idx}
+
+            # ---- Pass 2: stats + drawing ----
+            for meta in persons_meta:
+                posture, has_helmet, has_vest = meta["posture"], meta["has_helmet"], meta["has_vest"]
 
                 if posture == "Falling": current_falls += 1
                 elif has_helmet and has_vest: current_pass += 1
                 else: current_violations += 1
 
-                self._draw_premium_ui(frame, text_canvas, (x1, y1, x2, y2), track_id, has_helmet, has_vest, worker_helmet_box, worker_vest_box, posture)
+                self._draw_premium_ui(frame, text_canvas, meta["box"], meta["track_id"], has_helmet, has_vest, meta["helmet_box"], meta["vest_box"], posture)
 
         self._draw_hud(frame, text_canvas, current_pass, current_violations, current_falls)
         mask = text_canvas != 0
