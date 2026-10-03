@@ -1,199 +1,156 @@
 import os
-import cv2
-import time
 import shutil
-import uuid
-import numpy as np
-import multiprocessing as mp
-from multiprocessing import shared_memory
-from fastapi import FastAPI, Query, HTTPException, File, UploadFile
-from fastapi.responses import StreamingResponse
+from fastapi import FastAPI, UploadFile, File, WebSocket, WebSocketDisconnect, HTTPException
 from fastapi.staticfiles import StaticFiles
-from app.engine.core_engine import PetroVisionUltimateEngine
+from pydantic import BaseModel, Field
+import tempfile
+from fastapi.middleware.cors import CORSMiddleware
+import base64
+import cv2
+import numpy as np
+from pathlib import Path
+from pathlib import Path
+from app.engine.ppe_engine import PetroVisionUltimateEngine
 
-app = FastAPI(title="PetroVision 360 API - Enterprise Edition", version="1.0")
+# 1. Initialize the PetroVision Engine using a safe relative path
+BASE_DIR = Path(__file__).resolve().parent
+MODEL_PATH = BASE_DIR / "models" / "weights" / "best.pt"
 
-os.makedirs("outputs", exist_ok=True)
-app.mount("/outputs", StaticFiles(directory="outputs"), name="outputs")
+engine = PetroVisionUltimateEngine(str(MODEL_PATH))
 
-WEIGHTS_PATH = "app/models/weights/best.pt"
+# 2. API Metadata & Setup (Pure English)
+app = FastAPI(
+    title="PetroVision 360 AI Engine API",
+    description="""
+    **Enterprise AI API for Industrial Safety & Predictive Maintenance.**
+    
+    Provides real-time Personal Protective Equipment (PPE) detection and tracking.
+    
+    ### Core Features:
+    * **Live Stream (WebSocket):** Real-time video processing with zero-trust validation and state-smoothing (Anti-Flickering).
+    * **Video Processing (REST):** Upload recorded videos, process them, and return JSON statistics along with the processed video URL.
+    """,
+    version="1.1.0",
+    contact={
+        "name": "Mohamed Ahmed Salama",
+        "url": "https://github.com/m7hamedsalama",
+    },
+    docs_url="/docs",
+    redoc_url="/redoc"
+)
 
-# ---------------------------------------------------------------------------
- 
- 
-# ---------------------------------------------------------------------------
-MAX_H, MAX_W = 1080, 1920  # adjust to the largest resolution your cameras use
-FRAME_BYTES = MAX_H * MAX_W * 3
+# Ensure temp directory exists and mount it as static files for URL access
+os.makedirs("temp_videos", exist_ok=True)
+app.mount("/temp_videos", StaticFiles(directory="temp_videos"), name="temp_videos")
 
-def _get_or_create_shm(name, size):
-    try:
-        return shared_memory.SharedMemory(name=name, create=True, size=size)
-    except FileExistsError:
-        # Leftover from a previous run/crash - attach to it instead of failing.
-        existing = shared_memory.SharedMemory(name=name, create=False, size=size)
-        return existing
+# Enable CORS for frontend and backend integration
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],  # Allows all origins to communicate with the API
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
 
-raw_shm = _get_or_create_shm("petrovision_raw", FRAME_BYTES)
-annotated_shm = _get_or_create_shm("petrovision_annotated", FRAME_BYTES)
+# 3. Schemas for Documentation (Used by Backend Team to understand the JSON structure)
+class LiveStatsResponse(BaseModel):
+    total_workers_in_frame: int = Field(..., description="Total number of workers currently detected")
+    pass_count: int = Field(..., description="Number of fully compliant workers")
+    violation_count: int = Field(..., description="Number of workers with violations")
+    pass_ids: list[str] = Field(..., description="Tracking IDs of compliant workers")
+    violation_details: list[str] = Field(..., description="List of strings detailing violations", example=["ID:56 (No Helmet & Vest)"])
 
-raw_ready = mp.Value('b', 0)        # 1 = a new raw frame is waiting for the AI worker
-result_ready = mp.Value('b', 0)     # 1 = a new annotated frame is ready to display
-frame_dims = mp.Array('i', [0, 0])  # current (height, width) written into the buffers
-is_running = mp.Value('b', 1)
-
-
-def ai_worker_process(weights_path):
-    """
-    Runs in an isolated process (separate CPU core / own CUDA context).
-    Reads raw frames straight out of shared memory (no pickling), analyzes them
-    with maximum accuracy, and writes the annotated result back to shared memory.
-    """
-    print("[AI Core] Booting Ultimate Engine in isolated process...")
-    engine = PetroVisionUltimateEngine(ppe_weights=weights_path)
-    print("[AI Core] Engine Loaded and Ready!")
-
-    local_raw = shared_memory.SharedMemory(name="petrovision_raw")
-    local_annotated = shared_memory.SharedMemory(name="petrovision_annotated")
-    raw_view = np.ndarray((MAX_H, MAX_W, 3), dtype=np.uint8, buffer=local_raw.buf)
-    ann_view = np.ndarray((MAX_H, MAX_W, 3), dtype=np.uint8, buffer=local_annotated.buf)
-
-    try:
-        while is_running.value:
-            if raw_ready.value:
-                h, w = frame_dims[0], frame_dims[1]
-                if h == 0 or w == 0:
-                    time.sleep(0.005)
-                    continue
-
-                # .copy() so the AI can take its time without the producer
-                # overwriting the buffer underneath it mid-inference.
-                frame = raw_view[:h, :w].copy()
-                raw_ready.value = 0  # buffer consumed, producer may write again
-
-                processed, _ = engine.process_frame(frame)
-
-                ann_view[:h, :w] = processed
-                result_ready.value = 1
-            else:
-                time.sleep(0.005)  # release the CPU while waiting for a frame
-    finally:
-        local_raw.close()
-        local_annotated.close()
-
-
-@app.on_event("startup")
-def startup_event():
-    global ai_process
-    is_running.value = 1
-    ai_process = mp.Process(target=ai_worker_process, args=(WEIGHTS_PATH,))
-    ai_process.daemon = True
-    ai_process.start()
-
-
-@app.on_event("shutdown")
-def shutdown_event():
-    is_running.value = 0
-    if ai_process.is_alive():
-        ai_process.join(timeout=2)
-    for shm in (raw_shm, annotated_shm):
-        try:
-            shm.close()
-            shm.unlink()
-        except FileNotFoundError:
-            pass
-
-
-def generate_live_stream(source):
-    """
-    High-speed camera stream: displays video smoothly and overlays the latest
-    available AI results asynchronously via the shared-memory buffers above.
-    """
-    if isinstance(source, str) and source.isdigit():
-        source = int(source)
-
-    cap = cv2.VideoCapture(source)
-    raw_view = np.ndarray((MAX_H, MAX_W, 3), dtype=np.uint8, buffer=raw_shm.buf)
-    ann_view = np.ndarray((MAX_H, MAX_W, 3), dtype=np.uint8, buffer=annotated_shm.buf)
-
-    while cap.isOpened():
-        success, frame = cap.read()
-        if not success:
-            break
-
-        h, w = frame.shape[:2]
-        if h > MAX_H or w > MAX_W:
-            # Downscale rather than overrun the shared buffer.
-            scale = min(MAX_H / h, MAX_W / w)
-            frame = cv2.resize(frame, (int(w * scale), int(h * scale)))
-            h, w = frame.shape[:2]
-
-        # 1. Publish the raw frame to the isolated AI engine, but only once it
-        #    has finished consuming the previous one (drop frames instead of
-        #    queuing -- for live video, the latest frame is what matters).
-        if not raw_ready.value:
-            frame_dims[0], frame_dims[1] = h, w
-            raw_view[:h, :w] = frame
-            raw_ready.value = 1
-
-        # 2. Display the latest annotated frame if one is ready, else the raw frame.
-        display_frame = ann_view[:h, :w].copy() if result_ready.value else frame
-
-        # 3. Encode and yield to the HTTP stream.
-        ret, buffer = cv2.imencode('.jpg', display_frame)
-        if ret:
-            yield (b'--frame\r\n'
-                   b'Content-Type: image/jpeg\r\n\r\n' + buffer.tobytes() + b'\r\n')
-
-    cap.release()
-
-
-@app.get("/api/v1/stream", tags=["Live Streaming"])
-async def stream_video(source: str = Query(..., description="Enter 0 or RTSP link")):
-    return StreamingResponse(
-        generate_live_stream(source),
-        media_type="multipart/x-mixed-replace; boundary=frame"
-    )
-
-
-# ---------------------------------------------------------------------------
-# Offline processing used to instantiate PetroVisionUltimateEngine() PER
-# REQUEST, which reloads YOLO + RTDETR + CLIP from disk onto the GPU every
-# single time (multi-second dead time per request, plus repeated VRAM churn).
-# Load ONE engine at startup and reuse it for every /analyze/video call.
-# ---------------------------------------------------------------------------
-offline_engine: PetroVisionUltimateEngine | None = None
-
-@app.on_event("startup")
-def load_offline_engine():
-    global offline_engine
-    print("[Offline Engine] Loading once at startup for reuse across requests...")
-    offline_engine = PetroVisionUltimateEngine(ppe_weights=WEIGHTS_PATH)
-    print("[Offline Engine] Ready.")
-
-
-@app.post("/api/v1/analyze/video", tags=["Video Processing"])
-async def analyze_video(file: UploadFile = File(...)):
-
-    temp_input_path = f"temp_{file.filename}"
-    with open(temp_input_path, "wb") as buffer:
+# 4. REST Endpoint: Video Upload, Processing, and JSON Statistics Response
+@app.post(
+    "/api/v1/analyze/video", 
+    tags=["Video Processing Analytics"],
+    summary="Upload and Analyze Video File",
+    description="Upload an MP4 or AVI video file. The PetroVision 360 Engine will process it and return a JSON response containing the download URL and full safety statistics."
+)
+async def analyze_video_upload(file: UploadFile = File(...)):
+    safe_filename = file.filename.replace(" ", "_")
+    input_path = os.path.abspath(f"temp_videos/input_{safe_filename}").replace("\\", "/")
+    output_path = os.path.abspath(f"temp_videos/processed_{safe_filename}").replace("\\", "/")
+    
+    # Save uploaded file securely
+    with open(input_path, "wb") as buffer:
         shutil.copyfileobj(file.file, buffer)
-
-    unique_id = str(uuid.uuid4())[:8]
-    output_filename = f"outputs/processed_{unique_id}_{file.filename}"
-
+        
     try:
-        print(f"[Offline Processing] User uploaded: {file.filename}")
- 
-        stats = offline_engine.process_video(temp_input_path, output_filename)
-
+        # Process the video using the AI Engine and capture statistics dictionary
+        stats = engine.process_video(input_path, output_path) 
+        
+        # Safety check: Ensure OpenCV generated the output file successfully
+        if not os.path.exists(output_path):
+            raise RuntimeError("AI Engine failed to generate the processed video. Please check the uploaded file format.")
+        
+        # Return structured JSON response with download URL and full statistics for the Backend
         return {
             "status": "success",
             "message": "Video processed successfully.",
-            "download_url": f"/{output_filename}",
+            "download_url": f"/temp_videos/processed_{safe_filename}",
             "statistics": stats
         }
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
     finally:
-        if os.path.exists(temp_input_path):
-            os.remove(temp_input_path)
+        # Clean up the raw uploaded input file
+        if os.path.exists(input_path):
+            os.remove(input_path)
+
+# 5. WebSocket Endpoint: Live Camera Streaming & Data
+@app.websocket("/ws/analyze/live")
+async def live_stream_endpoint(websocket: WebSocket):
+    """
+    **WebSocket Live Stream Endpoint**
+    
+    Connect to this endpoint via `ws://<host>:<port>/ws/analyze/live`.
+    * **Receive:** Send Base64 encoded JPEG frames.
+    * **Send:** Returns a JSON object containing `image` (Base64 rendered frame) and `stats` (LiveStatsResponse structure).
+    """
+    await websocket.accept()
+    try:
+        while True:
+            # Receive frame from client
+            data = await websocket.receive_text()
+            
+            # Decode frame from Base64
+            encoded_data = data.split(',')[1] if ',' in data else data
+            nparr = np.frombuffer(base64.b64decode(encoded_data), np.uint8)
+            frame = cv2.imdecode(nparr, cv2.IMREAD_COLOR)
+            
+            # Pass frame to the AI Engine
+            processed_frame, stats = engine.process_frame(frame)
+            
+            # Re-encode the processed frame to send back over WebSocket
+            _, buffer = cv2.imencode('.jpg', processed_frame)
+            encoded_processed_frame = base64.b64encode(buffer).decode('utf-8')
+            response_image = f"data:image/jpeg;base64,{encoded_processed_frame}"
+            
+            # Send the real-time results back
+            await websocket.send_json({"image": response_image, "stats": stats})
+            
+    except WebSocketDisconnect:
+        print("Client disconnected from Live Stream.")
+    except Exception as e:
+        print(f"WebSocket Error: {e}")
+
+# 6. Dummy Endpoint for Swagger UI WebSocket Documentation
+@app.get(
+    "/api/v1/stream/docs", 
+    tags=["Live Camera Streaming"],
+    summary="WebSocket Data Structure Documentation (Read-Only)",
+    description="""
+    **Notice for Backend Team:** 
+    This is a dummy endpoint designed strictly for documenting the data structure. 
+    
+    To connect to the live stream, please use the WebSocket URL:
+    `ws://<host>:<port>/ws/analyze/live`
+    
+    The structure shown below (LiveStatsResponse) represents the exact JSON payload that will be sent in real-time with each processed frame.
+    """,
+    response_model=LiveStatsResponse
+)
+async def websocket_documentation_dummy():
+    """Dummy endpoint to force Swagger UI to display WebSocket data schemas."""
+    pass
