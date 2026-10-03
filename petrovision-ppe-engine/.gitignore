@@ -1,0 +1,35 @@
+# Python Virtual Environment
+venv/
+env/
+
+# Python Cache & Bytecode
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.Python
+
+# Deep Learning Weights (To avoid GitHub 100MB limit)
+*.pt
+*.pth
+*.onnx
+
+# AI Models Cache
+cache/
+hf_cache/
+.huggingface/
+
+# Temporary Output and Video Files
+temp_videos/
+outputs/
+*.mp4
+*.avi
+*.mkv
+*.json
+
+# Environment Variables (Secrets)
+.env
+
+# VS Code & IDE Settings
+.vscode/
+.idea/
