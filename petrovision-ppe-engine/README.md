@@ -31,7 +31,7 @@
 
 ### Victoris × PetroVision AI
 
-![](https://github.com/user-attachments/assets/d9fa3b29-8fd0-4d6a-8507-ad8b4828478a)
+https://github.com/user-attachments/assets/d9fa3b29-8fd0-4d6a-8507-ad8b4828478a
 
 ▶️ **[Open the original MP4 file](./assets/victoris-demo.mp4)** · 960 × 686 · 12 FPS
 
