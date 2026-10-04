@@ -2,9 +2,9 @@
 
 # 🦺 PetroVision PPE Engine
 
-### ذكاء اصطناعي لمراقبة معدات الوقاية الشخصية — لحظيًا وعلى الفيديو
+### AI-powered personal protective equipment monitoring — live and on recorded video
 
-**اكتشاف العامل · تتبّع هويته · التحقق من الخوذة والسترة · إظهار المخالفة بوضوح**
+**Detect workers · Track identities · Verify helmets and vests · Surface violations**
 
 <p>
   <img alt="Python 3.10" src="https://img.shields.io/badge/Python-3.10-3776AB?style=for-the-badge&logo=python&logoColor=white">
@@ -13,70 +13,70 @@
   <img alt="OpenCV" src="https://img.shields.io/badge/Vision-OpenCV-5C3EE8?style=for-the-badge&logo=opencv&logoColor=white">
 </p>
 
-**من بث الكاميرا المباشر إلى تحليل الفيديو المسجّل — واجهة برمجية واحدة ومحرك موحّد.**
+**From live camera streams to recorded-video analysis — one API and one unified engine.**
 
 <p>
-  <a href="#-عرض-مباشر">عرض تجريبي</a> ·
-  <a href="#-المميزات">المميزات</a> ·
-  <a href="#-التشغيل-المحلي">التشغيل</a> ·
-  <a href="#-واجهات-api">واجهات API</a> ·
-  <a href="#-البنية-التقنية">البنية</a>
+  <a href="#-live-demo">Live demo</a> ·
+  <a href="#-features">Features</a> ·
+  <a href="#-local-setup">Local setup</a> ·
+  <a href="#-api-reference">API reference</a> ·
+  <a href="#-technology-stack">Technology</a>
 </p>
 
 </div>
 
 ---
 
-## 🎬 عرض مباشر
+## 🎬 Live Demo
 
-### فيديو Victoris × PetroVision AI
+### Victoris × PetroVision AI
 
-[![اضغط لتشغيل فيديو Victoris × PetroVision AI](./assets/ppe-live-preview.jpg)](./assets/victoris-demo.mp4)
+[![Click to play the Victoris × PetroVision AI demo](./assets/ppe-live-preview.jpg)](./assets/victoris-demo.mp4)
 
-▶️ **[تشغيل فيديو Victoris × PetroVision AI](./assets/victoris-demo.mp4)**
+▶️ **[Play the Victoris × PetroVision AI video](./assets/victoris-demo.mp4)**
 
-### لقطة من نتيجة التحليل
+### PPE Detection Preview
 
-![معاينة كشف معدات الوقاية: صناديق تتبّع خضراء للعمال المطابقين وحمراء للمخالفات](./assets/ppe-live-preview.jpg)
+![PPE detection preview showing green tracking boxes for compliant workers and red boxes for violations](./assets/ppe-live-preview.jpg)
 
-في المثال تظهر معرفات تتبّع منفصلة لكل عامل، مع حالة **PASS** عند اكتشاف الخوذة والسترة، و**VIOLATION** عند غياب أحدهما. الصورة توضيحية لواجهة الخرج وليست قياسًا لأداء النموذج.
+The example shows a separate tracking ID for each worker, **PASS** when a helmet and vest are detected, and **VIOLATION** when required PPE is missing. This image illustrates the output overlay; it is not a model-performance measurement.
 
 ---
 
-## ✨ المميزات
+## ✨ Features
 
-| المجال | ما يقدّمه المحرك |
+| Area | What the engine provides |
 |---|---|
-| 👷 اكتشاف الأشخاص | نموذج YOLO صغير لاكتشاف الأشخاص، مع تتبّع ByteTrack للاحتفاظ بمعرّف العامل بين الإطارات. |
-| 🪖 فحص الخوذة | كاشف RT-DETR يبحث عن الفئة `helmet` ويربطها بمنطقة الرأس للعامل. |
-| 🦺 فحص السترة | كاشف RT-DETR يقترح فئة `hi_vis`، ثم يتحقق CLIP من أن القصاصة تبدو كسترة عاكسة لا كقميص عادي. |
-| 🧭 ربط معدات الوقاية بالعامل | مقارنة موضع صندوق المعدّة بمناطق الرأس والجذع المحسوبة من صندوق الشخص. |
-| 📉 ثبات النتائج | تنعيم صندوق العامل عبر الإطارات، وتصويت زمني محدود لحالة الخوذة والسترة في البث الحي. |
-| 🎥 تحليل مسجّل | رفع فيديو عبر REST واستلام إحصاءات العاملين ورابط الفيديو الناتج بعد رسم النتائج عليه. |
-| 🔴 بث مباشر | إرسال إطارات JPEG عبر WebSocket واستلام الصورة المعالجة وحالة العاملين. |
-| 🖥️ عرض بصري | صناديق وتعريفات PASS / VIOLATION ولوحة HUD بإجماليات العاملين المطابقين والمخالفين. |
-| ⚡ استدلال تلقائي على العتاد | استخدام CUDA عند توفرها، وإلا يعمل المحرك على CPU. |
-| 📦 تصدير ONNX | سكربت اختياري لتصدير أوزان RT-DETR إلى ONNX بصور ديناميكية. |
+| 👷 Person detection | A compact YOLO model detects people, while ByteTrack follows each worker across frames. |
+| 🪖 Helmet checks | RT-DETR detects the `helmet` class and associates it with a worker's head region. |
+| 🦺 High-visibility vest checks | RT-DETR proposes the `hi_vis` class, then CLIP checks whether the crop looks like a reflective vest rather than an ordinary shirt. |
+| 🧭 PPE-to-worker association | Equipment detections are associated with workers using head and torso regions derived from each person box. |
+| 📉 Temporal stability | Worker boxes are smoothed across frames; live PPE states use a bounded voting window. |
+| 🎥 Recorded-video analysis | Upload a video over REST and receive worker statistics plus a URL for the annotated output video. |
+| 🔴 Live streaming | Send JPEG frames over WebSocket and receive the processed image and worker status. |
+| 🖥️ Visual overlays | Draw worker boxes, PASS / VIOLATION labels, and a HUD with compliant and violation counts. |
+| ⚡ Automatic device selection | Use CUDA when available; otherwise run on CPU. |
+| 📦 ONNX export | An optional script exports the RT-DETR PPE weights to ONNX with dynamic image dimensions. |
 
-> **تنبيه:** هذه الأداة للمساعدة في المراقبة والتحليل، وليست بديلًا عن مسؤول السلامة أو أنظمة السلامة المعتمدة.
+> **Note:** This tool assists safety monitoring and analysis. It is not a replacement for a safety officer or certified safety systems.
 
 ---
 
-## 🧠 كيف يعمل؟
+## 🧠 How It Works
 
 ```mermaid
 flowchart LR
-    A["📷 إطار كاميرا<br/>أو ملف فيديو"] --> B["👷 YOLOv8n<br/>اكتشاف الأشخاص"]
-    B --> C["🧭 ByteTrack<br/>تتبّع العامل ومعرّفه"]
-    A --> D["🔎 RT-DETR<br/>كشف helmet و hi_vis"]
-    C --> E["📐 ربط المعدّات<br/>بمناطق العامل"]
+    A["📷 Camera frame<br/>or video file"] --> B["👷 YOLOv8n<br/>person detection"]
+    B --> C["🧭 ByteTrack<br/>worker tracking"]
+    A --> D["🔎 RT-DETR<br/>helmet and hi_vis"]
+    C --> E["📐 Associate PPE<br/>with worker regions"]
     D --> E
-    E --> F["🪖 نتيجة الخوذة<br/>حسب الفئة والموقع"]
-    E --> G["🦺 CLIP<br/>التحقق من السترة"]
-    F --> H["📊 تنعيم الحالة<br/>PASS أو VIOLATION"]
+    E --> F["🪖 Helmet result<br/>class and location"]
+    E --> G["🦺 CLIP<br/>vest verification"]
+    F --> H["📊 State smoothing<br/>PASS or VIOLATION"]
     G --> H
-    H --> I["🖼️ إطار مرسوم<br/>+ إحصاءات JSON"]
-    I --> J["🌐 REST للفيديو<br/>أو WebSocket للبث"]
+    H --> I["🖼️ Annotated frame<br/>+ JSON statistics"]
+    I --> J["🌐 REST video<br/>or WebSocket stream"]
 
     classDef source fill:#102A43,color:#FFFFFF,stroke:#38BDF8,stroke-width:2px
     classDef vision fill:#1E293B,color:#FFFFFF,stroke:#A78BFA,stroke-width:2px
@@ -88,49 +88,49 @@ flowchart LR
     class H,I output
 ```
 
-### تفاصيل منطق القرار
+### Decision Pipeline
 
-1. يكتشف YOLOv8n الأشخاص، ويطلب من ByteTrack متابعة الأشخاص بين الإطارات وإسناد `track_id`.
-2. يشغّل RT-DETR على الإطار لاكتشاف عناصر معدات الوقاية. يتوقع المحرك الاسمين `helmet` و`hi_vis` ضمن أسماء الفئات التي تعلّم عليها الوزن.
-3. تُربط المعدّة بالعامل باستخدام مركز صندوقها ومناطق نسبية من صندوق الشخص: منطقة الرأس حتى نحو **35%** من ارتفاع الشخص، ومنطقة الجذع بين نحو **20% و85%**، مع هامش أفقي يقارب **25%** من عرض الصندوق.
-4. تُقبل الخوذة أو السترة مبدئيًا عند ثقة لا تقل عن **0.40**. الخوذة تعتمد على كشف الفئة وموقعها؛ أما السترة فتخضع أيضًا لمقارنة CLIP بين وصف سترة عاكسة ووصف قميص عادي.
-5. في البث الحي، تُنعّم حالتا المعدّات باستخدام نافذة تصل إلى **15 إطارًا**؛ حد التصويت هو **60%** من طول النافذة، مع التقريب لأسفل وحد أدنى إطار واحد أثناء الإحماء. يتحقق CLIP من السترات كل **30 إطارًا** تقريبًا ويحتفظ بالنتيجة للعامل المتتبّع.
-6. في الفيديو المسجّل، تُجمع المشاهدات لكل معرّف. العامل الذي ظهر أقل من **50 إطارًا** لا يدخل في الإحصاء النهائي؛ وبعدها يلزم ظهور كل معدّة في نصف الإطارات المرصودة على الأقل لاعتبار العامل مطابقًا لها.
-7. تُرسم النتيجة فوق الصورة، ثم تُعاد عبر WebSocket أو تُحفظ داخل الفيديو الناتج.
+1. YOLOv8n detects people, and ByteTrack follows them across frames and assigns a `track_id`.
+2. RT-DETR detects PPE in the frame. The engine expects the model class names `helmet` and `hi_vis`.
+3. The engine associates each PPE detection with a worker by its center point and regions relative to the person box: the head region extends to about **35%** of the worker's height, the torso spans about **20% to 85%**, and the horizontal association margin is about **25%** of the box width.
+4. A helmet or vest candidate must have a confidence of at least **0.40**. Helmet status depends on the detected class and position. A vest candidate is additionally compared by CLIP against descriptions of a reflective vest and an ordinary shirt.
+5. For live streaming, PPE states use a window of up to **15 frames**. The voting threshold is **60%** of the current window length, rounded down, with at least one positive frame required during warm-up. CLIP checks vest crops about every **30 frames** and caches the result for the tracked worker.
+6. For recorded video, observations are accumulated per track ID. Tracks seen in fewer than **50 frames** are excluded from final statistics. Each PPE item must be present in at least half of a track's observed frames for the worker to pass.
+7. The engine draws the results on each frame, then returns them over WebSocket or writes them to the processed video.
 
-**مهم:** هذه القيم ثابتة حاليًا داخل الكود وليست إعدادات API. كما أن معرّف التتبّع مؤقت لجلسة المعالجة، وليس هوية شخصية دائمة.
+**Important:** These thresholds are hard-coded in the engine and are not API settings. A tracking ID is temporary within a processing session; it is not a persistent personal identity.
 
 ---
 
-## 🧰 البنية التقنية
+## 🧰 Technology Stack
 
-| المكوّن | الاستخدام |
+| Component | Role |
 |---|---|
-| **FastAPI + Uvicorn** | واجهة HTTP وWebSocket وتشغيل الخادم. |
-| **Ultralytics YOLOv8n** | اكتشاف الأشخاص. |
-| **ByteTrack** | تتبّع الأشخاص عبر الإطارات. |
-| **RT-DETR** | اكتشاف الخوذة والسترة باستخدام وزن المشروع. |
-| **CLIP — `openai/clip-vit-base-patch32`** | التحقق الدلالي من قصاصة السترة المرشحة. |
-| **OpenCV + NumPy** | قراءة الفيديو والإطارات، الرسم، وترميز الصور والفيديو. |
-| **PyTorch** | تشغيل نماذج الرؤية على CPU أو CUDA. |
+| **FastAPI + Uvicorn** | HTTP and WebSocket API and application server. |
+| **Ultralytics YOLOv8n** | Person detection. |
+| **ByteTrack** | Person tracking across frames. |
+| **RT-DETR** | Helmet and vest detection using the project PPE weights. |
+| **CLIP — `openai/clip-vit-base-patch32`** | Semantic verification of candidate vest crops. |
+| **OpenCV + NumPy** | Video and frame I/O, drawing, and image/video encoding. |
+| **PyTorch** | Model execution on CPU or CUDA. |
 
 ---
 
-## 📁 هيكل المشروع
+## 📁 Project Structure
 
 ```text
 petrovision-ppe-engine/
 ├── app/
-│   ├── main.py                         # إعداد FastAPI ومسارات REST/WebSocket
+│   ├── main.py                         # FastAPI setup and REST/WebSocket routes
 │   ├── engine/
-│   │   └── ppe_engine.py               # التتبّع والكشف والتحقق والرسم والإحصاء
+│   │   └── ppe_engine.py               # Detection, tracking, verification, overlays, and stats
 │   └── models/
 │       └── weights/
-│           └── best.pt                 # وزن PPE المطلوب — لا يُضمّن في Git
+│           └── best.pt                 # Required PPE weights; not included in Git
 ├── assets/
-│   ├── ppe-live-preview.jpg            # لقطة العرض في هذا الملف
-│   └── victoris-demo.mp4               # فيديو Victoris المرفق
-├── export_onnx.py                      # تصدير وزن PPE إلى ONNX
+│   ├── ppe-live-preview.jpg            # README demo and detection preview
+│   └── victoris-demo.mp4               # Victoris demo video
+├── export_onnx.py                      # Export PPE weights to ONNX
 ├── requirements.txt
 ├── Dockerfile
 └── README.md
@@ -138,23 +138,22 @@ petrovision-ppe-engine/
 
 ---
 
-## ✅ المتطلبات والأوزان
+## ✅ Requirements and Model Weights
 
-- Python **3.10** (الإصدار المستخدم في `Dockerfile`).
-- وزن PPE متوافق مع Ultralytics RT-DETR، ويجب وضعه باسم:
-  `app/models/weights/best.pt`
-- يجب أن يحتوي الوزن على الفئتين اللتين يستخدمهما الكود: `helmet` و`hi_vis`.
-- يحمّل Ultralytics وزن الأشخاص `yolov8n.pt` تلقائيًا عند أول تشغيل إذا لم يجده محليًا؛ يمكن وضعه في مجلد تشغيل المشروع لتجنّب التنزيل.
-- تُحمّل أوزان ومعالجة CLIP `openai/clip-vit-base-patch32` عند أول تشغيل، ولذلك يلزم اتصال إنترنت أول مرة ما لم تكن الملفات مخزّنة مسبقًا في cache متاح للمكتبات.
-- يدعم المحرك CPU تلقائيًا، ويستخدم CUDA عند اكتشافها. **توفر CUDA لا يضمن وحده أداءً لحظيًا**؛ ذلك يعتمد على العتاد ودقة الإدخال ومعدل الإطارات.
+- Python **3.10**, as used by the `Dockerfile`.
+- Ultralytics RT-DETR-compatible PPE weights at `app/models/weights/best.pt`.
+- The PPE model must include the class names `helmet` and `hi_vis`, as expected by the engine.
+- If it is not already available locally, Ultralytics downloads the `yolov8n.pt` person-detection weights on first run. Place the weights in the project working directory to avoid downloading them.
+- The `openai/clip-vit-base-patch32` model and processor are downloaded on first run. Internet access is required unless they are already available in a cache used by the libraries.
+- The engine selects CPU automatically and uses CUDA when detected. **CUDA availability alone does not guarantee real-time performance**; performance depends on hardware, input resolution, and frame rate.
 
-الأوزان غير مضمّنة في المستودع بسبب قواعد تجاهل ملفات النماذج (`*.pt` و`*.onnx`). وفّرها من مصدر موثوق وبما يتوافق مع ترخيصها؛ لن يعمل تحميل التطبيق دون `best.pt`.
+Model weights are not included in the repository because model files (`*.pt` and `*.onnx`) are ignored by Git. Obtain them from a trusted source and comply with their licenses. The application cannot start without `best.pt`.
 
 ---
 
-## 🚀 التشغيل المحلي
+## 🚀 Local Setup
 
-نفّذ الأوامر من داخل مجلد `petrovision-ppe-engine`.
+Run the following commands from the `petrovision-ppe-engine` directory.
 
 ### Windows — PowerShell
 
@@ -165,7 +164,7 @@ python -m pip install --upgrade pip
 pip install -r requirements.txt
 ```
 
-ضع وزن النموذج في `app\models\weights\best.pt`، ثم شغّل الخادم:
+Place the PPE weights at `app\models\weights\best.pt`, then start the server:
 
 ```powershell
 uvicorn app.main:app --host 0.0.0.0 --port 8000
@@ -180,44 +179,44 @@ python -m pip install --upgrade pip
 pip install -r requirements.txt
 ```
 
-ضع الوزن في `app/models/weights/best.pt` ثم:
+Place the weights at `app/models/weights/best.pt`, then start the server:
 
 ```bash
 uvicorn app.main:app --host 0.0.0.0 --port 8000
 ```
 
-عند نجاح التشغيل، افتح:
+When the server starts, open:
 
 - Swagger UI: [`http://localhost:8000/docs`](http://localhost:8000/docs)
 - ReDoc: [`http://localhost:8000/redoc`](http://localhost:8000/redoc)
 
-يُحمّل التطبيق النماذج عند بدء التشغيل؛ لذلك قد يستغرق الإقلاع الأول وقتًا أطول، خصوصًا عند تنزيل CLIP أو وزن الأشخاص.
+Models load during application startup. The first startup may take longer, especially if CLIP or the person-detection weights need to be downloaded.
 
-### تشغيل Docker
+### Docker
 
-تأكد من وجود `app/models/weights/best.pt` محليًا **قبل** بناء الصورة؛ الوزن مستبعد من Git لكنه ينسخ بواسطة Dockerfile إن كان موجودًا في سياق البناء.
+Make sure `app/models/weights/best.pt` exists locally **before** building the image. The weights are excluded from Git, but the Dockerfile copies them if they are present in the build context.
 
 ```bash
 docker build -t petrovision-ppe .
 docker run --rm -p 8000:8000 petrovision-ppe
 ```
 
-هذا المثال يشغّل الحاوية على الإعداد الافتراضي. تسريع GPU داخل Docker يحتاج إعداد CUDA وPyTorch المناسبين لنظام المضيف، وليس مفعلًا بمجرد بناء الصورة.
+This runs the container with its default configuration. GPU acceleration inside Docker requires compatible CUDA and PyTorch setup on the host; it is not enabled simply by building the image.
 
 ---
 
-## 🌐 واجهات API
+## 🌐 API Reference
 
-### 1. تحليل فيديو — `POST /api/v1/analyze/video`
+### 1. Analyze a Video — `POST /api/v1/analyze/video`
 
-ارفع ملف فيديو `MP4` أو `AVI` كحقل multipart اسمه `file`. يعيد المسار رابط الفيديو الناتج وإحصاءات التتبّع النهائية.
+Upload an `MP4` or `AVI` video as a multipart form field named `file`. The endpoint returns a URL for the annotated video and final tracking statistics.
 
 ```bash
 curl -X POST "http://localhost:8000/api/v1/analyze/video" \
   -F "file=@./sample.mp4"
 ```
 
-مثال لشكل الاستجابة (القيم توضيحية):
+Example response shape (values are illustrative):
 
 ```json
 {
@@ -239,19 +238,19 @@ curl -X POST "http://localhost:8000/api/v1/analyze/video" \
 }
 ```
 
-`download_url` مسار نسبي على الخادم؛ أضف إليه عنوان المضيف، مثل `http://localhost:8000`, لفتح الملف الناتج. تُحذف نسخة الإدخال المؤقتة بعد المعالجة، بينما يُقدّم مجلد `temp_videos/` الملفات الناتجة عبر StaticFiles.
+`download_url` is a path relative to the server. Prefix it with the host address, for example `http://localhost:8000`, to access the output. The uploaded input file is deleted after processing; generated videos are served from `temp_videos/` through FastAPI StaticFiles.
 
-### 2. بث حي — `WS /ws/analyze/live`
+### 2. Live Stream — `WS /ws/analyze/live`
 
-اتصل باستخدام `ws://localhost:8000/ws/analyze/live`، ثم أرسل لكل إطار رسالة نصية تحتوي Base64 لصورة JPEG؛ يقبل الخادم Base64 الخام أو Data URL مثل `data:image/jpeg;base64,...`.
+Connect to `ws://localhost:8000/ws/analyze/live`, then send a text message containing a Base64-encoded JPEG for each frame. The server accepts raw Base64 or a Data URL such as `data:image/jpeg;base64,...`.
 
-**شكل الرسالة المرسلة:**
+**Client message:**
 
 ```text
 data:image/jpeg;base64,<JPEG_BASE64>
 ```
 
-**شكل الرسالة المستلمة:**
+**Server response:**
 
 ```json
 {
@@ -266,15 +265,15 @@ data:image/jpeg;base64,<JPEG_BASE64>
 }
 ```
 
-`image` صورة الإطار بعد الرسم. `stats` قد تكون `{}` عندما لا يوجد عامل في الإطار، أو عندما لا تتغير حالة PASS/VIOLATION عن آخر تقرير؛ لذلك لا تفترض أن كل إطار سيحتوي إحصاءات غير فارغة.
+`image` contains the annotated frame. `stats` may be `{}` when no worker is present or when the PASS / VIOLATION state has not changed since the last report. Do not assume that every frame includes a non-empty statistics object.
 
-مثال عميل متصفح مبسّط:
+Minimal browser client example:
 
 ```javascript
 const socket = new WebSocket("ws://localhost:8000/ws/analyze/live");
 
 socket.addEventListener("open", () => {
-  // أرسل Base64 لإطار JPEG، مع أو بدون بادئة data:image/jpeg;base64,
+  // Send a JPEG frame as Base64, with or without the data:image/jpeg;base64, prefix.
   socket.send(jpegDataUrl);
 });
 
@@ -282,81 +281,81 @@ socket.addEventListener("message", (event) => {
   const result = JSON.parse(event.data);
   processedImage.src = result.image;
   if (Object.keys(result.stats).length > 0) {
-    console.log("تحديث حالة السلامة:", result.stats);
+    console.log("Safety status update:", result.stats);
   }
 });
 ```
 
-**ملاحظة تكامل:** الإطار يُرسل كنص Base64، وليس كرسالة WebSocket ثنائية. يجب على العميل تحويل إطارات الكاميرا إلى JPEG/Base64 والتعامل مع معدل إرسال مناسب لقدرة الجهاز.
+**Integration note:** Frames are sent as Base64 text, not as binary WebSocket messages. The client must convert camera frames to JPEG/Base64 and use a send rate appropriate for the available hardware.
 
-### 3. توثيق مخطط البث — `GET /api/v1/stream/docs`
+### 3. Live-Stream Schema Documentation — `GET /api/v1/stream/docs`
 
-مسار مساعد لإظهار مخطط `LiveStatsResponse` في Swagger. الاتصال الفعلي بالبث يتم عبر WebSocket `/ws/analyze/live`، وليس عبر هذا المسار.
+This helper endpoint exposes the `LiveStatsResponse` schema in Swagger. The actual live stream is available at the `/ws/analyze/live` WebSocket endpoint, not through this route.
 
 ---
 
-## 📊 كيف تُقرأ النتيجة؟
+## 📊 Reading the Results
 
-| الحالة | المعنى |
+| Status | Meaning |
 |---|---|
-| 🟩 `PASS` | المحرك رصد الخوذة والسترة للعامل وفق قواعد الكشف والتنعيم الحالية. |
-| 🟥 `VIOLATION (No Helmet)` | لم تثبت الخوذة وفق نتيجة الكشف الحالية. |
-| 🟥 `VIOLATION (No Vest)` | لم تثبت السترة وفق الكشف والتحقق الحاليين. |
-| 🟥 `VIOLATION (No Helmet & Vest)` | لم تثبت أي من المعدّتين. |
+| 🟩 `PASS` | The engine detected both a helmet and a vest for the worker according to the current detection and smoothing rules. |
+| 🟥 `VIOLATION (No Helmet)` | Helmet detection did not pass the current decision rules. |
+| 🟥 `VIOLATION (No Vest)` | Vest detection and verification did not pass the current decision rules. |
+| 🟥 `VIOLATION (No Helmet & Vest)` | Neither required PPE item passed the current decision rules. |
 
-تظهر أرقام التتبّع `ID` لربط العامل بين الإطارات ضمن عملية المعالجة نفسها. نتيجة الفيديو تجمع المشاهدات لكل `ID`؛ بينما نتيجة البث الحي تصف العاملين الموجودين في الإطار الحالي بعد التنعيم.
+Tracking `ID`s associate a worker across frames within the same processing run. Recorded-video results aggregate observations per ID; live-stream results describe workers in the current frame after smoothing.
 
 ---
 
-## 🧪 تصدير ONNX اختياري
+## 🧪 Optional ONNX Export
 
-يتحقق المحرك تلقائيًا من وجود ملف `.engine` أو `.onnx` بجانب `best.pt` ويستخدمه بدل الوزن الأصلي إذا وجده. لتصدير ONNX من `best.pt`:
+The engine checks for an `.engine` or `.onnx` file beside `best.pt` and uses it instead of the original weights if one is present. To export ONNX from `best.pt`:
 
 ```bash
 python export_onnx.py
 ```
 
-يستدعي السكربت تصدير Ultralytics مع `dynamic=True`. تحقق من توافق الملف الناتج مع بيئة التشغيل ومزوّد الاستدلال لديك قبل نشره؛ تصدير ONNX وحده لا يضمن تسريعًا على كل جهاز.
+The script uses Ultralytics export with `dynamic=True`. Verify that the resulting file is compatible with your runtime and inference provider before deployment; exporting to ONNX does not guarantee acceleration on every device.
 
 ---
 
-## 🔐 ملاحظات النشر والأمان
+## 🔐 Deployment and Security Notes
 
-- المسارات الحالية لا تطلب مصادقة. لا تعرضها مباشرة للإنترنت دون إضافة المصادقة والتفويض المناسبين.
-- إعداد CORS في التطبيق يسمح حاليًا بكل المصادر (`allow_origins=["*"]`). قيّده بعناوين الواجهة الموثوقة قبل النشر.
-- أضف حدًا لحجم الفيديو ومعدل الطلبات، وتحقق من الملفات، وراقب استهلاك الذاكرة ومساحة القرص؛ ملفات الفيديو المعالجة تُحفظ في `temp_videos/`.
-- لا تضع أوزانًا أو بيانات سرية في Git. الأوزان مستبعدة من المستودع افتراضيًا.
-- راجع متطلبات الخصوصية والاحتفاظ بتسجيلات الكاميرات في بيئتك، ووفّر مراجعة بشرية للتنبيهات المهمة.
-
----
-
-## ⚠️ الحدود المعروفة
-
-- جودة الكشف مرتبطة ببيانات تدريب الوزن `best.pt`، وزاوية الكاميرا، والإضاءة، والدقة، والحجب، وألوان/تصميم معدات الوقاية.
-- نموذج CLIP يتحقق من مظهر قصاصة السترة باستخدام وصفين نصيين؛ ليس نظامًا معتمدًا للتحقق من انعكاسية المادة أو مطابقتها للمواصفات.
-- عند غياب الوزن `best.pt` يتعذر بدء الخدمة. تنزيل أوزان YOLO وCLIP أول مرة يحتاج وصولًا إلى مصادرها، ما لم تكن متاحة محليًا.
-- لا يتضمن المستودع أوزان PPE أو تقريرًا لقياسات الدقة؛ لا توجد هنا أرقام Precision/Recall أو ضمانات زمن استجابة.
-- قيم العتبة، وتواتر فحص CLIP، وقواعد التنعيم ثابتة في المحرك حاليًا؛ أي تغيير لها يتطلب تعديل الكود والتحقق منه على بيانات ممثلة للموقع.
-- الفيديوهات ذات الترميز غير المدعوم أو الملفات الكبيرة جدًا قد تحتاج تحويلًا أو ضبطًا في البيئة. دعم الترميز يعتمد على بناء OpenCV ومكتبات النظام.
+- The current routes do not require authentication. Do not expose them directly to the public internet without adding appropriate authentication and authorization.
+- The application currently allows all CORS origins (`allow_origins=["*"]`). Restrict this to trusted frontend origins before deployment.
+- Add video-size and request-rate limits, validate uploaded files, and monitor memory and disk usage. Processed videos are stored in `temp_videos/`.
+- Do not commit model weights or secrets. Model weights are excluded from the repository by default.
+- Follow applicable privacy and camera-footage retention requirements, and provide human review for important alerts.
 
 ---
 
-## 🗺️ المسارات المهمة
+## ⚠️ Known Limitations
 
-| المسار | الوصف |
+- Detection quality depends on the `best.pt` training data, camera angle, lighting, resolution, occlusion, and the colors and design of the PPE.
+- CLIP checks the visual appearance of a vest crop using two text descriptions. It is not a certified test of material reflectivity or compliance with a safety standard.
+- The service cannot start without `best.pt`. First-time YOLO and CLIP downloads require access to their model sources unless the weights are already available locally.
+- PPE model weights and accuracy reports are not included in the repository; no Precision/Recall figures or latency guarantees are provided here.
+- Confidence thresholds, CLIP check intervals, and smoothing rules are currently hard-coded in the engine. Changing them requires code changes and validation on representative site data.
+- Videos with unsupported codecs or very large files may require conversion or environment tuning. Codec support depends on the OpenCV build and system libraries.
+
+---
+
+## 🗺️ Key Paths
+
+| Path | Description |
 |---|---|
-| `app/main.py` | تهيئة التطبيق ومسارات HTTP وWebSocket وتقديم الفيديو الناتج. |
-| `app/engine/ppe_engine.py` | منطق الكشف والتتبّع وربط المعدّات والتصويت والرسم والإحصاءات. |
-| `app/models/weights/best.pt` | وزن PPE المحلي المطلوب للتشغيل، غير محفوظ في Git. |
-| `requirements.txt` | حزم Python المطلوبة. |
-| `Dockerfile` | صورة Docker المبنية على Python 3.10 وتشغيل Uvicorn على المنفذ 8000. |
-| `export_onnx.py` | تصدير وزن RT-DETR إلى ONNX. |
+| `app/main.py` | Application setup, HTTP and WebSocket routes, and processed-video hosting. |
+| `app/engine/ppe_engine.py` | Detection, tracking, PPE association, voting, overlays, and statistics. |
+| `app/models/weights/best.pt` | Required local PPE weights; not stored in Git. |
+| `requirements.txt` | Required Python packages. |
+| `Dockerfile` | Python 3.10 container image running Uvicorn on port 8000. |
+| `export_onnx.py` | Export RT-DETR PPE weights to ONNX. |
 
 ---
 
 <div align="center">
 
-### PetroVision 360 — رؤية أوضح لسلامة مواقع العمل
+### PetroVision 360 — A clearer view of workplace safety
 
 **Detect · Track · Verify · Protect**
 
