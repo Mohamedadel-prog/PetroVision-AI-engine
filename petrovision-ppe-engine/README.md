@@ -32,7 +32,8 @@
 ### Victoris × PetroVision AI
 
 <div align="center">
-  <p><a href="./assets/victoris-demo.mp4">▶️ Play the original Victoris × PetroVision AI video (MP4, 960 × 686, 12 FPS)</a></p>
+  <img src="./assets/victoris-demo.webp" alt="Full-resolution, lossless animated Victoris × PetroVision AI live demo" width="100%">
+  <p><a href="./assets/victoris-demo.mp4">Open the original MP4 file</a> · 960 × 686 · 12 FPS</p>
 </div>
 
 ### PPE Detection Preview
@@ -129,6 +130,7 @@ petrovision-ppe-engine/
 │           └── best.pt                 # Required PPE weights; not included in Git
 ├── assets/
 │   ├── ppe-live-preview.jpg            # README demo and detection preview
+│   ├── victoris-demo.webp              # Full-resolution, lossless animated README demo
 │   └── victoris-demo.mp4               # Victoris demo video
 ├── export_onnx.py                      # Export PPE weights to ONNX
 ├── requirements.txt
