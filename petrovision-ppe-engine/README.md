@@ -1,29 +1,61 @@
 <div align="center">
 
-# 🦺 PetroVision PPE Engine
+<!-- 🔥 DYNAMIC HEADER BANNER 🔥 -->
+<img src="https://capsule-render.vercel.app/api?type=waving&color=005571&height=250&section=header&text=PetroVision%20360&fontSize=70&fontAlignY=35&desc=PPE%20Detection%20Engine%20%7C%20Live%20&%20Recorded%20Video&descAlignY=55&descSize=22&fontColor=ffffff&animation=twinkling" width="100%">
 
-### AI-powered personal protective equipment monitoring — live and on recorded video
+<br><br>
 
-**Detect workers · Track identities · Verify helmets and vests · Surface violations**
+<h3 align="center">Total Compliance in Milliseconds ⚡</h3>
+<b>Detect workers · Track identities · Verify helmets and vests · Surface violations</b>
 
-<p>
+<br><br>
+
+<!-- 🌟 CORE METRICS BADGES 🌟 -->
+<p align="center">
+  <img src="https://img.shields.io/badge/SYSTEM-PPE_MICROSERVICE-005571?style=for-the-badge" />
+  <img src="https://img.shields.io/badge/MODELS-RT--DETR_%26_CLIP-EE4C2C?style=for-the-badge" />
+  <img src="https://img.shields.io/badge/AI_PROCESSING-30+_FPS-4c1?style=for-the-badge" />
+  <img src="https://img.shields.io/badge/LATENCY-%3C_100_MS-e05d44?style=for-the-badge" />
+  <img src="https://img.shields.io/badge/STREAMING-WEBSOCKETS-blueviolet?style=for-the-badge" />
+</p>
+
+<!-- 🛠️ TECH STACK BADGES 🛠️ -->
+<p align="center">
   <img alt="Python 3.10" src="https://img.shields.io/badge/Python-3.10-3776AB?style=for-the-badge&logo=python&logoColor=white">
   <img alt="FastAPI" src="https://img.shields.io/badge/API-FastAPI-009688?style=for-the-badge&logo=fastapi&logoColor=white">
-  <img alt="RT--DETR" src="https://img.shields.io/badge/Detection-RT--DETR-7C3AED?style=for-the-badge">
+  <img alt="PyTorch" src="https://img.shields.io/badge/PyTorch-EE4C2C?style=for-the-badge&logo=pytorch&logoColor=white" />
   <img alt="OpenCV" src="https://img.shields.io/badge/Vision-OpenCV-5C3EE8?style=for-the-badge&logo=opencv&logoColor=white">
+  <img alt="Docker" src="https://img.shields.io/badge/Docker-2496ED?style=for-the-badge&logo=docker&logoColor=white" />
 </p>
 
-**From live camera streams to recorded-video analysis — one API and one unified engine.**
-
-<p>
-  <a href="#-live-demo">Live demo</a> ·
-  <a href="#-features">Features</a> ·
-  <a href="#-local-setup">Local setup</a> ·
-  <a href="#-api-reference">API reference</a> ·
-  <a href="#-technology-stack">Technology</a>
+<!-- 🔗 QUICK NAVIGATION LINKS 🔗 -->
+<p align="center">
+  <kbd> <a href="#-live-demo">Live Demo</a> </kbd> &nbsp;•&nbsp;
+  <kbd> <a href="#-features">Features</a> </kbd> &nbsp;•&nbsp;
+  <kbd> <a href="#-api-reference">API Reference</a> </kbd> &nbsp;•&nbsp;
+  <kbd> <a href="#-technology-stack">Tech Stack</a> </kbd>
 </p>
+
+[![Architect](https://img.shields.io/badge/Architect-Mohamed_Salama-blue?style=flat-square&logo=github)](https://github.com/m7hamedsalama)
+[![Status](https://img.shields.io/badge/Status-Production_Ready-success?style=flat-square)]()
+
+<br>
+
+<!-- 🔥 SLEEK DEMO PLACEHOLDER 🔥 -->
+<p align="center">
+  <!-- Terminal Typing Animation -->
+  <img src="https://readme-typing-svg.demolab.com?font=Fira+Code&weight=600&size=20&pause=1000&color=005571&center=true&vCenter=true&width=800&height=40&lines=Initializing+WebSocket+Stream...;Connecting+to+HPC+Cluster...;Running+RT-DETR+%2B+CLIP+Inference...;Zero-Latency+Rendering+Active+⚡" alt="Typing SVG" />
+  <br>
+  <!-- Cyberpunk/Dark Placeholder Image -->
+  <a href="#-live-demo">
+    <img src="https://placehold.co/850x450/09090b/00ffaa/png?text=►+PRESS+PLAY\n\nLive+WebSocket+Stream+Demo\nRT-DETR+%2B+CLIP+in+Action&font=Montserrat" width="850" style="border-radius: 12px; box-shadow: 0 8px 24px rgba(0, 85, 113, 0.4); border: 1px solid #005571;">
+  </a>
+</p>
+<i>From live camera streams to recorded-video analysis — one API and one unified engine.</i>
 
 </div>
+
+---
 
 ---
 
