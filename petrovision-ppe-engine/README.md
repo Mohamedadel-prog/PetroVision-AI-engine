@@ -32,10 +32,10 @@
 ### Victoris × PetroVision AI
 
 <div align="center">
-  <video controls playsinline preload="metadata" width="100%" poster="./assets/ppe-live-preview.jpg">
-    <source src="https://raw.githubusercontent.com/PetroVision-360/PetroVision-AI-engine/main/petrovision-ppe-engine/assets/victoris-demo.mp4" type="video/mp4">
-    Your browser does not support embedded video. <a href="./assets/victoris-demo.mp4">Play the Victoris × PetroVision AI video</a>.
-  </video>
+  <a href="./assets/victoris-demo.mp4">
+    <img src="./assets/victoris-demo.gif" alt="Animated Victoris × PetroVision AI live demo — click to open the full video" width="100%">
+  </a>
+  <p>▶️ <a href="./assets/victoris-demo.mp4">Open the full Victoris × PetroVision AI video</a></p>
 </div>
 
 ### PPE Detection Preview
