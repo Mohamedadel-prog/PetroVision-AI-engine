@@ -27,6 +27,9 @@ outputs/
 *.mkv
 *.json
 
+# Keep the small, intentional README demo in version control.
+!assets/victoris-demo.mp4
+
 # Environment Variables (Secrets)
 .env
 
