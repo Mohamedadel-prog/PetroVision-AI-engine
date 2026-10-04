@@ -1,21 +1,27 @@
 <div align="center">
-
+ 
 # 👷‍♂️ PetroVision 360: PPE Detection Engine 🚧
 
-**An Enterprise-Grade AI Engine for Real-Time Personal Protective Equipment (PPE) Compliance**
+<h3 align="center">Total Compliance in Milliseconds</h3>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/Python-3776AB?style=for-the-badge&logo=python&logoColor=white" />
-  <img src="https://img.shields.io/badge/FastAPI-005571?style=for-the-badge&logo=fastapi" />
-  <img src="https://img.shields.io/badge/PyTorch-EE4C2C?style=for-the-badge&logo=pytorch&logoColor=white" />
-  <img src="https://img.shields.io/badge/OpenCV-5C3EE8?style=for-the-badge&logo=opencv&logoColor=white" />
-  <img src="https://img.shields.io/badge/Docker-2496ED?style=for-the-badge&logo=docker&logoColor=white" />
-  <img src="https://img.shields.io/badge/WebSocket-010101?style=for-the-badge&logo=socket.io&logoColor=white" />
+  <!-- Custom Badges Matching Your Design -->
+  <img src="https://img.shields.io/badge/SYSTEM-PPE_MICROSERVICE-005571?style=for-the-badge" />
+  <img src="https://img.shields.io/badge/MODELS-RT--DETR_%26_CLIP-EE4C2C?style=for-the-badge" />
+  <img src="https://img.shields.io/badge/AI_PROCESSING-30+_FPS-4c1?style=for-the-badge" />
+  <img src="https://img.shields.io/badge/LATENCY-%3C_100_MS-e05d44?style=for-the-badge" />
+  <img src="https://img.shields.io/badge/STREAMING-WEBSOCKETS-blueviolet?style=for-the-badge" />
 </p>
 
-[![Maintainer](https://img.shields.io/badge/Architect-Mohamed_Salama-blue?style=flat-square&logo=github)](https://github.com/m7hamedsalama)
+<p align="center">
+  <img src="https://img.shields.io/badge/Python-3776AB?style=flat-square&logo=python&logoColor=white" />
+  <img src="https://img.shields.io/badge/FastAPI-005571?style=flat-square&logo=fastapi" />
+  <img src="https://img.shields.io/badge/PyTorch-EE4C2C?style=flat-square&logo=pytorch&logoColor=white" />
+  <img src="https://img.shields.io/badge/Docker-2496ED?style=flat-square&logo=docker&logoColor=white" />
+</p>
+
+[![Architect](https://img.shields.io/badge/Architect-Mohamed_Salama-blue?style=flat-square&logo=github)](https://github.com/m7hamedsalama)
 [![Status](https://img.shields.io/badge/Status-Production_Ready-success?style=flat-square)]()
-[![Architecture](https://img.shields.io/badge/Architecture-Microservice-orange?style=flat-square)]()
 
 </div>
 
@@ -23,28 +29,25 @@
 
 ## 📖 Overview
 
-The **PPE Detection Engine** is a core microservice of the **PetroVision 360** ecosystem. Designed specifically for high-risk industrial environments (e.g., oil rigs, construction sites), this AI-powered engine processes live camera feeds in real-time to detect whether workers are wearing essential Personal Protective Equipment (Helmets, Vests, Goggles, etc.).
+The **PPE Detection Engine** is the flagship microservice of the **PetroVision 360** industrial ecosystem. Engineered for high-risk environments, this engine abandons traditional CNNs in favor of a cutting-edge **Transformer-based Vision Architecture**. 
 
-Built with a focus on **Ultra-Low Latency** and **Scalability**, it leverages state-of-the-art Computer Vision models deployed via isolated Docker containers, making it ready for High-Performance Computing (HPC) environments.
-
----
-
-## ✨ Key Features
-
-- **⚡ Real-Time Bidirectional Streaming:** Utilizes `WebSockets` for persistent, two-way communication between the backend and the AI engine. No HTTP overhead, ensuring smooth 30+ FPS video processing.
-- **🧠 Advanced Vision AI:** Powered by optimized PyTorch/YOLO models for high-accuracy object detection in complex, low-light industrial environments.
-- **🏗️ Microservices Architecture:** Fully isolated engine. Can be scaled independently from the main backend or other AI features (e.g., Fall Detection).
-- **🐳 Dockerized Environment:** Painless deployment. Encapsulates all CUDA, PyTorch, and OpenCV dependencies inside a lightweight container.
-- **🛡️ Clean Architecture:** Strictly modular directory structure for maintainability and separation of concerns (Routers, Services, Models).
+By combining **RT-DETR** (Real-Time DEtection TRansformer) for state-of-the-art bounding box localization and OpenAI's **CLIP** for zero-shot semantic validation, this engine achieves unprecedented accuracy in identifying Personal Protective Equipment (Helmets, High-Visibility Vests, Gloves) under severe industrial conditions—all while maintaining ultra-low latency via WebSocket streaming.
 
 ---
 
-## 🧩 System Architecture
+## ✨ Cutting-Edge AI Architecture
 
-```mermaid
-graph LR
-    A[CCTV / Frontend] -->|Video Frames| B(Backend Server)
-    B <-->|WebSocket Stream (Live)| C{PetroVision PPE Engine}
-    C -->|Frame Processing| D[PyTorch / YOLO Model]
-    D -->|Bounding Boxes & Alerts| C
-    C -->|Processed Stream| B
+- **🎯 RT-DETR (Real-Time DEtection TRansformer):** 
+  Replaces traditional YOLO models to eliminate NMS (Non-Maximum Suppression) bottlenecks. Provides end-to-end object detection with superior accuracy in crowded industrial scenes and overlapping worker formations.
+- **🧠 CLIP (Contrastive Language-Image Pretraining):** 
+  Acts as the semantic verification layer. Once RT-DETR isolates a region of interest, CLIP performs zero-shot validation (e.g., verifying if the detected object is semantically a "Safety Goggle" vs "Normal Glasses") without requiring extensive retraining.
+- **⚡ Bidirectional WebSocket Streaming:** 
+  Maintains a persistent, stateful connection between the camera/backend and the AI engine. Delivers **30+ FPS** processing with sub-100ms latency.
+- **🐳 Enterprise Containerization:** 
+  Fully Dockerized for High-Performance Computing (HPC) and isolated GPU scaling.
+
+---
+
+## 🧩 AI Processing Pipeline
+
+ 
