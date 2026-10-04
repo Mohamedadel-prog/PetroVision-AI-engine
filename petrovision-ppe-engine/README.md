@@ -6,7 +6,7 @@
 <br><br>
 
 <h3 align="center">Total Compliance in Milliseconds ⚡</h3>
-<b>🦺 AI-powered personal protective equipment monitoring — live and on recorded video</b>
+<b>🦺👷 AI-powered personal protective equipment monitoring — live and on recorded video</b>
 <b>Detect workers · Track identities · Verify helmets and vests · Surface violations</b>
  
 
