@@ -1,38 +1,57 @@
-# Python Virtual Environment
+# Python virtual environment
 venv/
+.venv/
 env/
 
-# Python Cache & Bytecode
+# Python cache & bytecode
 __pycache__/
 *.pyc
 *.pyo
 *.pyd
 .Python
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
 
-# Deep Learning Weights (To avoid GitHub 100MB limit)
+# Deep learning weights (GitHub rejects any file over 100 MB)
 *.pt
 *.pth
 *.onnx
+*.engine
+*.safetensors
 
-# AI Models Cache
+# OpenVINO exports (best.bin is ~130 MB) - regenerate with: python export_models.py
+*_openvino_model/
+
+# AI model caches
 cache/
 hf_cache/
 .huggingface/
 
-# Temporary Output and Video Files
+# Runtime output: uploaded/processed videos and alert snapshots (they contain people's images)
 temp_videos/
 outputs/
 *.mp4
 *.avi
 *.mkv
+*.mov
 *.json
 
 # Keep the small, intentional README demo in version control.
 !assets/victoris-demo.mp4
 
-# Environment Variables (Secrets)
+# Secrets (copy .env.example to .env and fill it in)
 .env
+.env.*
+!.env.example
 
-# VS Code & IDE Settings
+# Local scratch / tool files
+kernel.errors.txt
+*.log
+.agent_harnesses.json
+
+# VS Code, IDE & OS files
 .vscode/
 .idea/
+.DS_Store
+Thumbs.db

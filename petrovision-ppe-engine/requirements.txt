@@ -1,11 +1,20 @@
+# --- API ---
 fastapi
 uvicorn[standard]
 python-multipart
-pydantic
+pydantic>=2
+
+# --- Vision / AI ---
 opencv-python-headless
+numpy
+pillow
 torch
 torchvision
-ultralytics
-transformers
-pillow
+ultralytics>=8.3
+lapx            # ByteTrack dependency (otherwise ultralytics tries to pip-install it at runtime)
+transformers    # CLIP verification
+tqdm
+psutil          # physical CPU core count
 websockets
+# --- Optional: faster inference on Intel CPUs (then run: python export_models.py) ---
+# openvino
