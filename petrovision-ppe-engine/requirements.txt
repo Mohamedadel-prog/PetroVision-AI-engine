@@ -10,7 +10,7 @@ numpy
 pillow
 torch
 torchvision
-ultralytics>=8.3
+ultralytics>=8.4      # 8.4+ is required for the YOLO26 fire/smoke model
 lapx            # ByteTrack dependency (otherwise ultralytics tries to pip-install it at runtime)
 transformers    # CLIP verification
 tqdm
