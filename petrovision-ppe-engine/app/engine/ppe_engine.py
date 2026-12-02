@@ -126,6 +126,9 @@ class PetroVisionUltimateEngine:
         self._clip_lock = threading.Lock()
         self.last_frame_tracks = {}
         self.last_instant = {"pass_ids": [], "violation_details": [], "pending": []}
+        # Structured copy of the alerts that fired in the last processed frame (for the backend client):
+        # [{"track_id", "missing": ["Helmet", "Vest"], "box": (x1, y1, x2, y2), "confidence"}]
+        self.last_new_alerts = []
         # CLIP "second opinion" on the head area when the detector found NO helmet (e.g. blue helmets it was never trained on).
         # Deliberately strict: bare heads / hair score ~0.01-0.10, so only a very clear helmet passes. 0 disables.
         self.HEAD_CLIP = float(os.getenv("PETRO_HEAD_CLIP", "0.80"))
@@ -330,6 +333,20 @@ class PetroVisionUltimateEngine:
         if v_missing and sum(1 for e in window if not e[2]) / n >= self.ALERT_RATIO:
             out.append("Vest")
         return out
+
+    def _violation_confidence(self, tid, now, items):
+        """Share of frames in the last ALERT_HOLD seconds in which every reported item was really missing
+        (0..1). It is the confirmation strength sent to the backend as the alert confidence."""
+        log = self._raw_log.get(tid)
+        window = [e for e in log if now - e[0] <= self.ALERT_HOLD] if log else []
+        if not window:
+            return round(self.ALERT_RATIO, 3)
+        ratios = []
+        if "Helmet" in items:
+            ratios.append(sum(1 for e in window if not e[1]) / len(window))
+        if "Vest" in items:
+            ratios.append(sum(1 for e in window if not e[2]) / len(window))
+        return round(min(ratios), 3) if ratios else round(self.ALERT_RATIO, 3)
 
     def _pending_reason(self, tid, now, h_missing, v_missing):
         """Why a violation that is visible on screen has NOT been reported to the backend (yet)."""
@@ -868,6 +885,7 @@ class PetroVisionUltimateEngine:
         violation_items = []
         report_pass_ids = []
         alert_fired = False
+        new_alerts = []
         frame_tracks = {}
         pending = []
 
@@ -931,6 +949,12 @@ class PetroVisionUltimateEngine:
                 violation_items.append((track_id, f"ID:{track_id} (No {' & '.join(active)})"))
                 if self._alert_due(track_id, lat, meta["box"], active, now):
                     alert_fired = True
+                    new_alerts.append({
+                        "track_id": int(track_id),
+                        "missing": list(active),
+                        "box": tuple(int(v) for v in meta["box"]),
+                        "confidence": self._violation_confidence(track_id, now, active),
+                    })
             elif not instant_missing:
                 report_pass_ids.append(str(track_id))
 
@@ -943,6 +967,7 @@ class PetroVisionUltimateEngine:
         # The HUD / boxes in the video stay instant; the stats + snapshot sent to the backend only include
         # violations that have lasted ALERT_HOLD seconds (filters one-off misreads)
         self.last_frame_tracks = frame_tracks
+        self.last_new_alerts = new_alerts
         self.last_instant = {"pass_ids": list(current_pass_ids), "violation_details": list(current_violation_ids), "pending": pending}
         seen_now = {t for t, _ in violation_items}
         for _tid, _lat in self._latch.items():
