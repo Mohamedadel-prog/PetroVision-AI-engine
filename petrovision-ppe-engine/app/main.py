@@ -46,6 +46,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 from typing import Optional
 from app.engine.ppe_engine import PetroVisionUltimateEngine
+from app.integrations.backend_client import BackendClient, describe_missing
 
 # Optimize CPU threading so OpenCV never steals cores from PyTorch
 cv2.setNumThreads(0)
@@ -66,6 +67,11 @@ WEBHOOK_URL = os.getenv("BACKEND_WEBHOOK_URL", "")            # if set, every ev
 WEBHOOK_TOKEN = os.getenv("BACKEND_WEBHOOK_TOKEN", "")        # sent as "Authorization: Bearer <token>"
 WEBHOOK_EVENTS = os.getenv("BACKEND_WEBHOOK_EVENTS", "violation")   # "violation" (default) or "all"
 SNAPSHOT_KEEP = int(os.getenv("PETRO_SNAPSHOT_KEEP", "300"))        # newest N snapshots are kept on disk
+
+# ---- PetroVision backend (ASP.NET Core API): alerts with snapshots, heartbeat, per-camera model config ----
+BACKEND_URL = os.getenv("BACKEND_URL", "")                    # e.g. http://localhost:5187
+BACKEND_API_KEY = os.getenv("BACKEND_API_KEY", "")            # = Detection:ApiKey of the API
+CAMERA_ID = int(os.getenv("CAMERA_ID", "0") or 0) or None     # the camera's id in the backend database
 VIDEO_KEEP_HOURS = float(os.getenv("PETRO_VIDEO_KEEP_HOURS", "24"))
 MAX_UPLOAD_MB = int(os.getenv("PETRO_MAX_UPLOAD_MB", "2000"))
 ALLOWED_VIDEO_EXT = {".mp4", ".avi", ".mov", ".mkv", ".webm", ".m4v"}
@@ -231,10 +237,11 @@ class CameraStreamThread:
 
 class AIWorkerThread:
     """High-priority AI worker with compact 640x360 output for zero-latency streaming."""
-    def __init__(self, ai_engine, stream_source: CameraStreamThread, event_bus: EventBus):
+    def __init__(self, ai_engine, stream_source: CameraStreamThread, event_bus: EventBus, backend: BackendClient):
         self.engine = ai_engine
         self.stream = stream_source
         self.bus = event_bus
+        self.backend = backend
         self.running = True
         self.lock = threading.Lock()
 
@@ -258,6 +265,18 @@ class AIWorkerThread:
             "snapshot_full_url": f"{PUBLIC_BASE_URL}{snapshot_url}" if snapshot_url else None,
         }
         self.bus.publish(event)
+        self._send_ppe_alerts(processed_frame)
+
+    def _send_ppe_alerts(self, processed_frame):
+        """One backend detection per worker whose alert fired in this frame, with the annotated frame as evidence."""
+        alerts = list(getattr(self.engine, "last_new_alerts", None) or [])
+        if not alerts or not self.backend.enabled or not self.backend.model_enabled("PPE"):
+            return
+        ok, buf = cv2.imencode(".jpg", processed_frame, [int(cv2.IMWRITE_JPEG_QUALITY), 85])
+        jpeg = buf.tobytes() if ok else None
+        for alert in alerts:
+            self.backend.send_detection("PPE", alert["confidence"], describe_missing(alert["missing"]),
+                                        alert["track_id"], jpeg)
 
     def _process_loop(self):
         # Enable full CPU multi-core parallelism for PyTorch inside the worker thread
@@ -306,8 +325,12 @@ class AIWorkerThread:
             return self.frame_seq, self.latest_jpeg_bytes, self.fps
 
 
+backend = BackendClient(BACKEND_URL, BACKEND_API_KEY, CAMERA_ID,
+                        heartbeat_sec=float(os.getenv("BACKEND_HEARTBEAT_SEC", "10")),
+                        config_sec=float(os.getenv("BACKEND_CONFIG_SEC", "30")))
 camera_stream = CameraStreamThread(DEFAULT_RTSP_URL)
-ai_worker = AIWorkerThread(engine, camera_stream, bus)
+ai_worker = AIWorkerThread(engine, camera_stream, bus, backend)
+backend.start(lambda: (camera_stream.connected, ai_worker.fps))
 
 
 # ----------------------------------------------------------------------------------------------
@@ -361,6 +384,7 @@ class HealthResponse(BaseModel):
     fps: float
     uptime_seconds: int
     queued_video_jobs: int
+    backend: Optional[dict] = Field(None, description="PetroVision backend client: enabled, reachable, sent/failed counts, last error")
 
 
 class ViolationDetail(BaseModel):
@@ -441,6 +465,7 @@ async def health():
         status="ok" if camera_stream.connected else "camera_disconnected",
         version=app.version, device=engine.device, camera_connected=camera_stream.connected,
         fps=round(ai_worker.fps, 1), uptime_seconds=int(time.time() - STARTED_AT), queued_video_jobs=queued,
+        backend=backend.status(),
     )
 
 
