@@ -17,8 +17,10 @@ from transformers import CLIPProcessor, CLIPModel
 
 warnings.filterwarnings("ignore")
 
-os.environ["HF_HOME"] = "D:/petrovision-api/cache/huggingface"
-os.makedirs("D:/petrovision-api/cache/huggingface", exist_ok=True)
+# HuggingFace (CLIP) cache: keep HF_HOME if it is already set (the Dockerfile sets /models/hf),
+# otherwise use a folder next to the project instead of a hard-coded Windows drive.
+os.environ.setdefault("HF_HOME", str(Path(__file__).resolve().parents[2] / "cache" / "huggingface"))
+os.makedirs(os.environ["HF_HOME"], exist_ok=True)
 
 
 class PetroVisionUltimateEngine:
