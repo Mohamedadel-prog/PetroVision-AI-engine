@@ -162,13 +162,17 @@ petrovision-ppe-engine/
 ├── app/
 │   ├── main.py                         # FastAPI setup and REST/WebSocket routes
 │   ├── engine/
-│   │   └── ppe_engine.py               # Detection, tracking, verification, overlays, and stats
+│   │   ├── ppe_engine.py               # Detection, tracking, verification, overlays, and stats
+│   │   └── fire_smoke_engine.py        # Fire/smoke detector + confirmation worker
+│   ├── integrations/
+│   │   └── backend_client.py           # Sends alerts / heartbeat to the PetroVision API
 │   └── models/
 │       └── weights/
 │           └── best.pt                 # Required PPE weights; not included in Git
 ├── assets/
 │   ├── ppe-live-preview.jpg            # README demo and detection preview
 │   └── victoris-demo.mp4               # Victoris demo video
+├── tests/                              # Unit tests (no weights needed)
 ├── export_onnx.py                      # Export PPE weights to ONNX
 ├── requirements.txt
 ├── Dockerfile
@@ -355,6 +359,46 @@ python export_onnx.py
 ```
 
 The script uses Ultralytics export with `dynamic=True`. Verify that the resulting file is compatible with your runtime and inference provider before deployment; exporting to ONNX does not guarantee acceleration on every device.
+
+---
+
+## 🔗 PetroVision Backend Integration
+
+The engine can report straight to the PetroVision API (ASP.NET Core). Set three variables in `.env` (see `.env.example`):
+
+| Variable | Value |
+|---|---|
+| `BACKEND_URL` | API address, e.g. `http://localhost:5187` |
+| `BACKEND_API_KEY` | the API's `Detection:ApiKey` |
+| `CAMERA_ID` | this camera's `Id` in the backend (`GET /api/Cameras`) |
+
+What happens then:
+
+| Engine event | Backend call | Result in the dashboard |
+|---|---|---|
+| A worker's PPE violation is **confirmed** (3 s rule) | `POST /api/Detections` (multipart) — `type=PPE`, confidence, `reason` ("Missing helmet & vest"), `trackId`, annotated snapshot | Alert with evidence image, pushed live over SignalR |
+| Fire confirmed (2 s) | `POST /api/Detections` — `type=Fire` + snapshot | **Incident** (Owner notified too) |
+| Smoke confirmed (5 s) | `POST /api/Detections` — `type=Smoke` + snapshot | **High** alert (early warning) |
+| Every 10 s | `POST /api/Detections/heartbeat` — online + fps | Camera Online/Offline + FPS |
+| Every 30 s | `GET /api/Detections/config/{CAMERA_ID}` | Models disabled for this camera in the dashboard are not sent (fire/smoke model is not even run) |
+
+Sending is done by a background queue (`app/integrations/backend_client.py`): it never blocks the video loop, retries network/5xx errors and logs 4xx (wrong key, unknown camera). `GET /api/v1/health` shows the client status (`backend`) and the fire/smoke detector (`fire_smoke`).
+
+**Live view in the dashboard:** set the camera's *Live stream URL* in the backend to this engine's MJPEG endpoint (e.g. `http://ai-engine:8000/api/v1/stream/video`). The API relays it to signed-in users of the camera's department (`GET /api/Cameras/{id}/live`), so this service can stay on the internal network.
+
+**One engine per camera:** the tracker and confirmation state are per stream, so run one container per camera with its own `RTSP_CAMERA_URL` and `CAMERA_ID`.
+
+### 🔥 Fire & smoke
+
+The YOLO26s model from `../petrovision-fire-smoke-detection` (classes `fire`, `smoke`) runs in its own thread about twice per second and draws its boxes on the same live stream. Point `FIRE_SMOKE_WEIGHTS` at its `best.pt`; without it the feature is simply off. Requires `ultralytics>=8.4`.
+
+### 🧪 Tests
+
+```bash
+python -m unittest discover -s tests -v
+```
+
+The tests use fakes only (no weights, camera or GPU): backend client (multipart + snapshot, retries, heartbeat, config) and the fire/smoke confirmation rules.
 
 ---
 
