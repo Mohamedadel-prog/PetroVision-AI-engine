@@ -46,6 +46,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 from typing import Optional
 from app.engine.ppe_engine import PetroVisionUltimateEngine
+from app.engine.fire_smoke_engine import FireSmokeWorker, load_from_env as load_fire_smoke
 from app.integrations.backend_client import BackendClient, describe_missing
 
 # Optimize CPU threading so OpenCV never steals cores from PyTorch
@@ -83,6 +84,7 @@ SNAP_DIR.mkdir(parents=True, exist_ok=True)
 STARTED_AT = time.time()
 
 engine = PetroVisionUltimateEngine(str(MODEL_PATH))
+fire_smoke = load_fire_smoke(BASE_DIR)     # None when FIRE_SMOKE_WEIGHTS is missing / disabled
 
 
 # ----------------------------------------------------------------------------------------------
@@ -237,11 +239,13 @@ class CameraStreamThread:
 
 class AIWorkerThread:
     """High-priority AI worker with compact 640x360 output for zero-latency streaming."""
-    def __init__(self, ai_engine, stream_source: CameraStreamThread, event_bus: EventBus, backend: BackendClient):
+    def __init__(self, ai_engine, stream_source: CameraStreamThread, event_bus: EventBus, backend: BackendClient,
+                 fire_smoke=None):
         self.engine = ai_engine
         self.stream = stream_source
         self.bus = event_bus
         self.backend = backend
+        self.fire_smoke = fire_smoke              # only used to draw its latest boxes on the live frame
         self.running = True
         self.lock = threading.Lock()
 
@@ -297,6 +301,8 @@ class AIWorkerThread:
 
             try:
                 processed_frame, raw_stats = self.engine.process_frame(frame.copy())
+                if self.fire_smoke is not None:
+                    self.fire_smoke.draw(processed_frame)
                 if raw_stats:
                     self._publish(processed_frame, raw_stats)
             except Exception as e:      # one bad frame must not kill the worker
@@ -329,8 +335,24 @@ backend = BackendClient(BACKEND_URL, BACKEND_API_KEY, CAMERA_ID,
                         heartbeat_sec=float(os.getenv("BACKEND_HEARTBEAT_SEC", "10")),
                         config_sec=float(os.getenv("BACKEND_CONFIG_SEC", "30")))
 camera_stream = CameraStreamThread(DEFAULT_RTSP_URL)
-ai_worker = AIWorkerThread(engine, camera_stream, bus, backend)
+ai_worker = AIWorkerThread(engine, camera_stream, bus, backend, fire_smoke)
 backend.start(lambda: (camera_stream.connected, ai_worker.fps))
+
+
+def _on_hazard(event: dict, evidence_frame):
+    """Confirmed fire/smoke -> backend (Fire = incident, Smoke = High alert), with the boxes drawn on the snapshot."""
+    ok, buf = cv2.imencode(".jpg", evidence_frame, [int(cv2.IMWRITE_JPEG_QUALITY), 85])
+    print(f"{event['type']} confirmed (confidence {event['confidence']:.2f}, {len(event['boxes'])} box(es))")
+    backend.send_detection(event["type"], event["confidence"], f"{event['type']} detected", None,
+                           buf.tobytes() if ok else None)
+
+
+fire_worker = FireSmokeWorker(
+    fire_smoke, camera_stream.read, _on_hazard,
+    # skip the model entirely when both are disabled for this camera in the dashboard (saves GPU/CPU)
+    enabled_types=lambda: [t for t in ("Fire", "Smoke") if backend.model_enabled(t)],
+    interval=float(os.getenv("FIRE_SMOKE_INTERVAL_SEC", "0.5")),
+) if fire_smoke is not None else None
 
 
 # ----------------------------------------------------------------------------------------------
@@ -385,6 +407,7 @@ class HealthResponse(BaseModel):
     uptime_seconds: int
     queued_video_jobs: int
     backend: Optional[dict] = Field(None, description="PetroVision backend client: enabled, reachable, sent/failed counts, last error")
+    fire_smoke: Optional[dict] = Field(None, description="Fire/smoke detector (null when no weights are configured)")
 
 
 class ViolationDetail(BaseModel):
@@ -466,6 +489,7 @@ async def health():
         version=app.version, device=engine.device, camera_connected=camera_stream.connected,
         fps=round(ai_worker.fps, 1), uptime_seconds=int(time.time() - STARTED_AT), queued_video_jobs=queued,
         backend=backend.status(),
+        fire_smoke=({**fire_smoke.status(), "errors": fire_worker.errors} if fire_smoke is not None else None),
     )
 
 
