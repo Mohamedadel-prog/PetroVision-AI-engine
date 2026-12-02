@@ -48,6 +48,7 @@ from typing import Optional
 from app.engine.ppe_engine import PetroVisionUltimateEngine
 from app.engine.fire_smoke_engine import FireSmokeWorker, load_from_env as load_fire_smoke
 from app.integrations.backend_client import BackendClient, describe_missing
+from app.integrations.camera import open_capture
 
 # Optimize CPU threading so OpenCV never steals cores from PyTorch
 cv2.setNumThreads(0)
@@ -57,6 +58,7 @@ MODEL_PATH = BASE_DIR / "models" / "weights" / "best.pt"
 
 # Camera address comes from the environment / .env file (never hard-code the password in the repo).
 # Example: RTSP_CAMERA_URL=rtsp://USER:PASSWORD@192.168.100.12:554/stream2   (stream2 = fast decoding, stream1 = 1080p)
+# A USB webcam also works: RTSP_CAMERA_URL=0 (Windows) or /dev/video0 (Linux)
 DEFAULT_RTSP_URL = os.getenv("RTSP_CAMERA_URL", "")
 if not DEFAULT_RTSP_URL:
     print("WARNING: RTSP_CAMERA_URL is not set - copy .env.example to .env and fill it in. "
@@ -191,11 +193,11 @@ bus = EventBus()
 # Camera + AI worker
 # ----------------------------------------------------------------------------------------------
 class CameraStreamThread:
-    """Zero-copy RTSP frame grabber (splits grab and retrieve so decoding only happens when AI is ready)."""
+    """Zero-copy frame grabber for RTSP/HTTP cameras or a local USB webcam (splits grab and retrieve
+    so decoding only happens when AI is ready)."""
     def __init__(self, rtsp_url: str):
         self.rtsp_url = rtsp_url
-        self.cap = cv2.VideoCapture(self.rtsp_url, cv2.CAP_FFMPEG)
-        self.cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+        self.cap = open_capture(self.rtsp_url)
         self.ret, self.frame = self.cap.read()
         self.last_frame_time = time.time() if self.ret else 0.0
         self.running = True
@@ -208,8 +210,7 @@ class CameraStreamThread:
         while self.running:
             if self.cap is None or not self.cap.isOpened():
                 time.sleep(1.0)
-                self.cap = cv2.VideoCapture(self.rtsp_url, cv2.CAP_FFMPEG)
-                self.cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+                self.cap = open_capture(self.rtsp_url)
                 continue
 
             if self.cap.grab():

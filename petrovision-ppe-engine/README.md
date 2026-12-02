@@ -388,6 +388,10 @@ Sending is done by a background queue (`app/integrations/backend_client.py`): it
 
 **One engine per camera:** the tracker and confirmation state are per stream, so run one container per camera with its own `RTSP_CAMERA_URL` and `CAMERA_ID`.
 
+### 📷 Camera sources
+
+`RTSP_CAMERA_URL` accepts an IP camera (`rtsp://...`), an HTTP stream such as the *IP Webcam* phone app (`http://PHONE_IP:8080/video`), a video file, or a **USB webcam**: `0` on Windows, `/dev/video0` on Linux. USB webcams are opened in MJPG mode at `CAMERA_WIDTH`×`CAMERA_HEIGHT` (default 1280×720) so they deliver their full frame rate. In Docker on Linux, pass the device into the container (`devices: ["/dev/video0:/dev/video0"]`); Docker Desktop on Windows/macOS cannot pass USB cameras, so use an IP/phone camera there.
+
 ### 🔥 Fire & smoke
 
 The YOLO26s model from `../petrovision-fire-smoke-detection` (classes `fire`, `smoke`) runs in its own thread about twice per second and draws its boxes on the same live stream. Point `FIRE_SMOKE_WEIGHTS` at its `best.pt`; without it the feature is simply off. Requires `ultralytics>=8.4`.
@@ -398,7 +402,7 @@ The YOLO26s model from `../petrovision-fire-smoke-detection` (classes `fire`, `s
 python -m unittest discover -s tests -v
 ```
 
-The tests use fakes only (no weights, camera or GPU): backend client (multipart + snapshot, retries, heartbeat, config) and the fire/smoke confirmation rules.
+The tests use fakes only (no weights, camera or GPU): backend client (multipart + snapshot, retries, heartbeat, config), the fire/smoke confirmation rules and camera source parsing.
 
 ---
 
