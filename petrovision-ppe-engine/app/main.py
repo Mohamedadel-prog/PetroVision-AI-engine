@@ -49,6 +49,7 @@ from app.engine.ppe_engine import PetroVisionUltimateEngine
 from app.engine.fire_smoke_engine import FireSmokeWorker, load_from_env as load_fire_smoke
 from app.integrations.backend_client import BackendClient, describe_missing
 from app.integrations.camera import open_capture
+from app.integrations.fleet import CameraFleet
 
 # Optimize CPU threading so OpenCV never steals cores from PyTorch
 cv2.setNumThreads(0)
@@ -56,13 +57,13 @@ cv2.setNumThreads(0)
 BASE_DIR = Path(__file__).resolve().parent
 MODEL_PATH = BASE_DIR / "models" / "weights" / "best.pt"
 
-# Camera address comes from the environment / .env file (never hard-code the password in the repo).
-# Example: RTSP_CAMERA_URL=rtsp://USER:PASSWORD@192.168.100.12:554/stream2   (stream2 = fast decoding, stream1 = 1080p)
-# A USB webcam also works: RTSP_CAMERA_URL=0 (Windows) or /dev/video0 (Linux)
-DEFAULT_RTSP_URL = os.getenv("RTSP_CAMERA_URL", "")
-if not DEFAULT_RTSP_URL:
-    print("WARNING: RTSP_CAMERA_URL is not set - copy .env.example to .env and fill it in. "
-          "The API will start, but the camera will show as disconnected.")
+# Which cameras to watch:
+#  * With the PetroVision API (BACKEND_URL + BACKEND_API_KEY): every camera added in the dashboard, read from
+#    GET /api/Detections/cameras every BACKEND_CAMERAS_SEC. Nothing per camera is configured here.
+#    RTSP_CAMERA_URL + CAMERA_ID, if both set, make that one camera read from a local source instead
+#    (e.g. a USB webcam: 0 on Windows, /dev/video0 on Linux).
+#  * Without the API (engine alone): the single camera in RTSP_CAMERA_URL.
+LOCAL_SOURCE = os.getenv("RTSP_CAMERA_URL", "")
 
 # ---- Backend integration settings (all optional) ----
 PUBLIC_BASE_URL = os.getenv("PUBLIC_BASE_URL", "http://localhost:8000").rstrip("/")   # used to build absolute snapshot links
@@ -74,7 +75,9 @@ SNAPSHOT_KEEP = int(os.getenv("PETRO_SNAPSHOT_KEEP", "300"))        # newest N s
 # ---- PetroVision backend (ASP.NET Core API): alerts with snapshots, heartbeat, per-camera model config ----
 BACKEND_URL = os.getenv("BACKEND_URL", "")                    # e.g. http://localhost:5187
 BACKEND_API_KEY = os.getenv("BACKEND_API_KEY", "")            # = Detection:ApiKey of the API
-CAMERA_ID = int(os.getenv("CAMERA_ID", "0") or 0) or None     # the camera's id in the backend database
+CAMERA_ID = int(os.getenv("CAMERA_ID", "0") or 0) or None     # with RTSP_CAMERA_URL: the camera it stands for
+CAMERAS_SEC = float(os.getenv("BACKEND_CAMERAS_SEC", "15"))   # how often the camera list is read
+MAX_CAMERAS = int(os.getenv("MAX_CAMERAS", "0") or 0)          # 0 = no limit (each camera costs CPU/GPU)
 VIDEO_KEEP_HOURS = float(os.getenv("PETRO_VIDEO_KEEP_HOURS", "24"))
 MAX_UPLOAD_MB = int(os.getenv("PETRO_MAX_UPLOAD_MB", "2000"))
 ALLOWED_VIDEO_EXT = {".mp4", ".avi", ".mov", ".mkv", ".webm", ".m4v"}
@@ -152,20 +155,26 @@ class EventBus:
         with self._lock:
             return self._next_id - 1
 
-    def latest(self) -> Optional[dict]:
-        with self._lock:
-            return self._events[-1] if self._events else None
-
-    def latest_violation(self) -> Optional[dict]:
+    def latest(self, camera_id: Optional[int] = None) -> Optional[dict]:
         with self._lock:
             for e in reversed(self._events):
-                if e["type"] == "violation":
+                if camera_id is None or e.get("camera_id") == camera_id:
                     return e
         return None
 
-    def since(self, after_id: int = 0, limit: int = 100, only_violations: bool = False) -> list:
+    def latest_violation(self, camera_id: Optional[int] = None) -> Optional[dict]:
         with self._lock:
-            out = [e for e in self._events if e["event_id"] > after_id and (not only_violations or e["type"] == "violation")]
+            for e in reversed(self._events):
+                if e["type"] == "violation" and (camera_id is None or e.get("camera_id") == camera_id):
+                    return e
+        return None
+
+    def since(self, after_id: int = 0, limit: int = 100, only_violations: bool = False,
+              camera_id: Optional[int] = None) -> list:
+        with self._lock:
+            out = [e for e in self._events if e["event_id"] > after_id
+                   and (not only_violations or e["type"] == "violation")
+                   and (camera_id is None or e.get("camera_id") == camera_id)]
         return out[:limit]
 
     def _webhook_loop(self):
@@ -190,16 +199,17 @@ bus = EventBus()
 
 
 # ----------------------------------------------------------------------------------------------
-# Camera + AI worker
+# One camera = stream reader + PPE session + fire/smoke + its backend client (a pipeline)
 # ----------------------------------------------------------------------------------------------
 class CameraStreamThread:
     """Zero-copy frame grabber for RTSP/HTTP cameras or a local USB webcam (splits grab and retrieve
-    so decoding only happens when AI is ready)."""
+    so decoding only happens when AI is ready). Opening happens in its own thread: a camera that does
+    not answer never holds up the others."""
     def __init__(self, rtsp_url: str):
         self.rtsp_url = rtsp_url
-        self.cap = open_capture(self.rtsp_url)
-        self.ret, self.frame = self.cap.read()
-        self.last_frame_time = time.time() if self.ret else 0.0
+        self.cap = None
+        self.ret, self.frame = False, None
+        self.last_frame_time = 0.0
         self.running = True
         self.lock = threading.Lock()
 
@@ -207,21 +217,32 @@ class CameraStreamThread:
         self.thread.start()
 
     def _update(self):
+        retry = 1.0
         while self.running:
             if self.cap is None or not self.cap.isOpened():
-                time.sleep(1.0)
-                self.cap = open_capture(self.rtsp_url)
+                if self.cap is not None:
+                    self.cap.release()
+                self.cap = open_capture(self.rtsp_url) if self.rtsp_url else None
+                if self.cap is None or not self.cap.isOpened():
+                    time.sleep(retry)
+                    retry = min(retry * 2, 10.0)       # 1, 2, 4, 8, 10 s: an unplugged camera is not hammered
                 continue
 
             if self.cap.grab():
                 ret, frame = self.cap.retrieve()
                 if ret and frame is not None:
+                    retry = 1.0
                     with self.lock:
                         self.ret = True
                         self.frame = frame
                         self.last_frame_time = time.time()
+            elif not self.connected and time.time() - self.last_frame_time > 10:
+                self.cap.release()                     # stalled stream: reopen it
+                self.cap = None
             else:
                 time.sleep(0.005)
+        if self.cap is not None:
+            self.cap.release()
 
     def read(self):
         with self.lock:
@@ -233,20 +254,21 @@ class CameraStreamThread:
 
     def release(self):
         self.running = False
-        self.thread.join(timeout=1.0)
-        if self.cap is not None:
-            self.cap.release()
+        self.thread.join(timeout=2.0)
 
 
 class AIWorkerThread:
     """High-priority AI worker with compact 640x360 output for zero-latency streaming."""
+    RAW_FRAME_INTERVAL = 0.2        # live view only (PPE off for this camera): 5 frames per second is enough
+
     def __init__(self, ai_engine, stream_source: CameraStreamThread, event_bus: EventBus, backend: BackendClient,
-                 fire_smoke=None):
+                 fire_smoke=None, camera_id: Optional[int] = None):
         self.engine = ai_engine
         self.stream = stream_source
         self.bus = event_bus
         self.backend = backend
         self.fire_smoke = fire_smoke              # only used to draw its latest boxes on the live frame
+        self.camera_id = camera_id
         self.running = True
         self.lock = threading.Lock()
 
@@ -258,11 +280,15 @@ class AIWorkerThread:
         self.thread = threading.Thread(target=self._process_loop, daemon=True)
         self.thread.start()
 
+    def stop(self):
+        self.running = False
+
     def _publish(self, processed_frame, stats: dict):
         new_violation = bool(stats.pop("new_violation", False)) and stats.get("violation_count", 0) > 0
-        snapshot_url = save_snapshot(processed_frame, "alert") if new_violation else None
+        snapshot_url = save_snapshot(processed_frame, f"alert_cam{self.camera_id or 0}") if new_violation else None
         event = {
             "type": "violation" if new_violation else "update",
+            "camera_id": self.camera_id,
             "timestamp": datetime.now().isoformat(timespec="seconds"),
             **stats,
             "new_violation": new_violation,
@@ -299,15 +325,19 @@ class AIWorkerThread:
 
             last_frame_ref = frame
             t0 = time.perf_counter()
+            run_ppe = self.backend.model_enabled("PPE")      # turned off in the dashboard: no PPE inference at all
 
             try:
-                processed_frame, raw_stats = self.engine.process_frame(frame.copy())
+                if run_ppe:
+                    processed_frame, raw_stats = self.engine.process_frame(frame.copy())
+                else:
+                    processed_frame, raw_stats = frame.copy(), None
                 if self.fire_smoke is not None:
                     self.fire_smoke.draw(processed_frame)
                 if raw_stats:
                     self._publish(processed_frame, raw_stats)
             except Exception as e:      # one bad frame must not kill the worker
-                print(f"AI worker error: {e}")
+                print(f"AI worker error (camera {self.camera_id}): {e}")
                 time.sleep(0.05)
                 continue
 
@@ -321,7 +351,9 @@ class AIWorkerThread:
                 self.latest_jpeg_bytes = jpeg_bytes
                 self.frame_seq += 1
                 self.fps = current_fps
-                self.instant = dict(self.engine.last_instant)
+                self.instant = dict(self.engine.last_instant) if run_ppe else {"pass_ids": [], "violation_details": [], "pending": []}
+            if not run_ppe:
+                time.sleep(self.RAW_FRAME_INTERVAL)
 
     def get_instant(self) -> dict:
         with self.lock:
@@ -332,28 +364,96 @@ class AIWorkerThread:
             return self.frame_seq, self.latest_jpeg_bytes, self.fps
 
 
-backend = BackendClient(BACKEND_URL, BACKEND_API_KEY, CAMERA_ID,
-                        heartbeat_sec=float(os.getenv("BACKEND_HEARTBEAT_SEC", "10")),
-                        config_sec=float(os.getenv("BACKEND_CONFIG_SEC", "30")))
-camera_stream = CameraStreamThread(DEFAULT_RTSP_URL)
-ai_worker = AIWorkerThread(engine, camera_stream, bus, backend, fire_smoke)
-backend.start(lambda: (camera_stream.connected, ai_worker.fps))
+class CameraPipeline:
+    """Everything one camera needs. The heavy models are loaded once (engine, fire/smoke) and shared;
+    each camera has its own tracker, confirmation history, live frame and heartbeat."""
+
+    def __init__(self, camera: dict, source: str):
+        self.camera_id = int(camera["cameraId"])
+        self.name = camera.get("name") or f"Camera {self.camera_id}"
+        self.source = source
+        self.backend = BackendClient(BACKEND_URL, BACKEND_API_KEY, self.camera_id,
+                                     heartbeat_sec=float(os.getenv("BACKEND_HEARTBEAT_SEC", "10")),
+                                     config_sec=0)      # the camera list brings the config
+        self.backend.set_config(camera)
+        self.stream = CameraStreamThread(source)
+        self.session = engine._new_session()
+        self.fire_smoke = fire_smoke.for_camera() if fire_smoke is not None else None
+        self.worker = AIWorkerThread(self.session, self.stream, bus, self.backend, self.fire_smoke, self.camera_id)
+        self.fire_worker = FireSmokeWorker(
+            self.fire_smoke, self.stream.read, self._on_hazard,
+            # skip the model entirely when both are disabled for this camera in the dashboard (saves GPU/CPU)
+            enabled_types=lambda: [t for t in ("Fire", "Smoke") if self.backend.model_enabled(t)],
+            interval=float(os.getenv("FIRE_SMOKE_INTERVAL_SEC", "0.5")),
+        ) if self.fire_smoke is not None else None
+        self.backend.start(lambda: (self.stream.connected, self.worker.fps))
+        print(f"Camera {self.camera_id} ({self.name}): watching")
+
+    def _on_hazard(self, event: dict, evidence_frame):
+        """Confirmed fire/smoke -> backend (Fire = incident, Smoke = High alert), with the boxes drawn on the snapshot."""
+        ok, buf = cv2.imencode(".jpg", evidence_frame, [int(cv2.IMWRITE_JPEG_QUALITY), 85])
+        print(f"Camera {self.camera_id}: {event['type']} confirmed (confidence {event['confidence']:.2f}, "
+              f"{len(event['boxes'])} box(es))")
+        self.backend.send_detection(event["type"], event["confidence"], f"{event['type']} detected", None,
+                                    buf.tobytes() if ok else None)
+
+    def update(self, camera: dict):
+        """New models / thresholds / name from the dashboard: applied at once, the stream keeps running."""
+        self.name = camera.get("name") or self.name
+        self.backend.set_config(camera)
+
+    def stop(self):
+        if self.fire_worker is not None:
+            self.fire_worker.stop()
+        self.worker.stop()
+        self.backend.stop()
+        self.stream.release()
+        print(f"Camera {self.camera_id} ({self.name}): stopped")
+
+    def status(self) -> dict:
+        models = self.backend.status().get("config_loaded")
+        return {
+            "camera_id": self.camera_id,
+            "name": self.name,
+            "connected": self.stream.connected,
+            "fps": round(self.worker.fps, 1),
+            "models": [t for t in ("PPE", "Fall", "Fire", "Smoke") if models and self.backend.model_enabled(t)],
+            "stream_url": f"/api/v1/cameras/{self.camera_id}/stream",
+            "backend": self.backend.status(),
+        }
 
 
-def _on_hazard(event: dict, evidence_frame):
-    """Confirmed fire/smoke -> backend (Fire = incident, Smoke = High alert), with the boxes drawn on the snapshot."""
-    ok, buf = cv2.imencode(".jpg", evidence_frame, [int(cv2.IMWRITE_JPEG_QUALITY), 85])
-    print(f"{event['type']} confirmed (confidence {event['confidence']:.2f}, {len(event['boxes'])} box(es))")
-    backend.send_detection(event["type"], event["confidence"], f"{event['type']} detected", None,
-                           buf.tobytes() if ok else None)
+api_client = BackendClient(BACKEND_URL, BACKEND_API_KEY, None)
+if api_client.connected_to_api:
+    fleet = CameraFleet(api_client.list_cameras, CameraPipeline, interval=CAMERAS_SEC,
+                        local_sources={CAMERA_ID: LOCAL_SOURCE} if CAMERA_ID and LOCAL_SOURCE else None,
+                        max_cameras=MAX_CAMERAS)
+    print(f"Watching every camera listed by {BACKEND_URL} (refreshed every {CAMERAS_SEC:g} s)")
+else:
+    # Engine alone: one camera from RTSP_CAMERA_URL, nothing reported anywhere.
+    if not LOCAL_SOURCE:
+        print("WARNING: no PetroVision API (BACKEND_URL / BACKEND_API_KEY) and no RTSP_CAMERA_URL - "
+              "copy .env.example to .env and set one of them.")
+    _standalone = [{"cameraId": CAMERA_ID or 1, "name": "Camera", "streamUrl": LOCAL_SOURCE, "models": []}]
+    fleet = CameraFleet(lambda: _standalone if LOCAL_SOURCE else [], CameraPipeline, interval=3600)
+fleet.refresh()
+fleet.start()
 
 
-fire_worker = FireSmokeWorker(
-    fire_smoke, camera_stream.read, _on_hazard,
-    # skip the model entirely when both are disabled for this camera in the dashboard (saves GPU/CPU)
-    enabled_types=lambda: [t for t in ("Fire", "Smoke") if backend.model_enabled(t)],
-    interval=float(os.getenv("FIRE_SMOKE_INTERVAL_SEC", "0.5")),
-) if fire_smoke is not None else None
+def pipeline_for(camera_id: Optional[int]) -> Optional[CameraPipeline]:
+    """The camera asked for, or the first one when none is given (the single-camera endpoints)."""
+    pipelines = fleet.pipelines()
+    if camera_id is not None:
+        return pipelines.get(camera_id)
+    return pipelines[min(pipelines)] if pipelines else None
+
+
+def require_pipeline(camera_id: Optional[int]) -> CameraPipeline:
+    pipeline = pipeline_for(camera_id)
+    if pipeline is None:
+        raise HTTPException(status_code=404, detail="No such camera on this engine" if camera_id is not None
+                            else "No camera is being watched yet")
+    return pipeline
 
 
 # ----------------------------------------------------------------------------------------------
@@ -361,6 +461,7 @@ fire_worker = FireSmokeWorker(
 # ----------------------------------------------------------------------------------------------
 class LiveEvent(BaseModel):
     event_id: int
+    camera_id: Optional[int] = Field(None, description="The camera's id in the PetroVision dashboard")
     type: str = Field(..., description="'violation' = a NEW confirmed violation (has a snapshot); 'update' = the reported state changed")
     timestamp: str
     total_workers_in_frame: int
@@ -399,15 +500,28 @@ class EventsResponse(BaseModel):
     events: list[LiveEvent]
 
 
+class CameraStatus(BaseModel):
+    camera_id: int
+    name: str
+    connected: bool
+    fps: float
+    models: list[str] = Field(..., description="Models turned on for this camera in the dashboard")
+    stream_url: str = Field(..., description="Annotated MJPEG of this camera")
+    backend: dict = Field(..., description="Its backend client: reachable, sent/failed counts, last error")
+
+
 class HealthResponse(BaseModel):
-    status: str
+    status: str = Field(..., description="ok = every watched camera is streaming; degraded = some are not; no_cameras")
     version: str
     device: str
-    camera_connected: bool
-    fps: float
+    camera_connected: bool = Field(..., description="At least one camera is streaming")
+    cameras_watched: int
+    cameras_connected: int
+    cameras_skipped: list[int] = Field([], description="Over MAX_CAMERAS: listed by the API but not watched")
+    camera_list_refreshed_at: Optional[str] = None
+    fps: float = Field(..., description="Of the first camera")
     uptime_seconds: int
     queued_video_jobs: int
-    backend: Optional[dict] = Field(None, description="PetroVision backend client: enabled, reachable, sent/failed counts, last error")
     fire_smoke: Optional[dict] = Field(None, description="Fire/smoke detector (null when no weights are configured)")
 
 
@@ -468,7 +582,7 @@ API_DESCRIPTION = """
 **Uploaded video** -> `POST /api/v1/analyze/video/async`, then poll `GET /api/v1/jobs/{job_id}`.
 """
 
-app = FastAPI(title="PetroVision 360 AI Engine API", version="1.7.0", description=API_DESCRIPTION,
+app = FastAPI(title="PetroVision 360 AI Engine API", version="1.8.0", description=API_DESCRIPTION,
               docs_url="/docs", redoc_url="/redoc")
 
 app.mount("/temp_videos", StaticFiles(directory=str(TEMP_DIR)), name="temp_videos")
@@ -481,40 +595,56 @@ app.add_middleware(
 # ----------------------------------------------------------------------------------------------
 # Health + live REST endpoints (these show real data in Swagger, unlike the MJPEG/WebSocket ones)
 # ----------------------------------------------------------------------------------------------
+CAMERA_QUERY = Query(None, description="The camera's id in the dashboard (default: the first camera watched)")
+
+
 @app.get("/api/v1/health", response_model=HealthResponse, tags=["System"])
 async def health():
     with JOBS_LOCK:
         queued = sum(1 for j in JOBS.values() if j["status"] in ("queued", "processing"))
+    pipelines = fleet.pipelines()
+    connected = sum(1 for p in pipelines.values() if p.stream.connected)
+    first = pipeline_for(None)
     return HealthResponse(
-        status="ok" if camera_stream.connected else "camera_disconnected",
-        version=app.version, device=engine.device, camera_connected=camera_stream.connected,
-        fps=round(ai_worker.fps, 1), uptime_seconds=int(time.time() - STARTED_AT), queued_video_jobs=queued,
-        backend=backend.status(),
-        fire_smoke=({**fire_smoke.status(), "errors": fire_worker.errors} if fire_smoke is not None else None),
+        status="no_cameras" if not pipelines else "ok" if connected == len(pipelines) else "degraded",
+        version=app.version, device=engine.device, camera_connected=connected > 0,
+        cameras_watched=len(pipelines), cameras_connected=connected, cameras_skipped=fleet.skipped,
+        camera_list_refreshed_at=fleet.last_sync,
+        fps=round(first.worker.fps, 1) if first else 0.0, uptime_seconds=int(time.time() - STARTED_AT),
+        queued_video_jobs=queued,
+        fire_smoke=fire_smoke.status() if fire_smoke is not None else None,
     )
 
 
+@app.get("/api/v1/cameras", response_model=list[CameraStatus], tags=["Live Camera Analytics"])
+async def cameras():
+    """Every camera this engine watches (the dashboard's cameras), with its stream and backend status."""
+    return [p.status() for _, p in sorted(fleet.pipelines().items())]
+
+
 @app.get("/api/v1/live/stats", response_model=LiveStatsResponse, tags=["Live Camera Analytics"])
-async def live_stats():
+async def live_stats(camera_id: Optional[int] = CAMERA_QUERY):
     """`state` is what the backend gets (confirmed only). `on_screen` is what the video shows right now, and
     `on_screen.pending` explains why a violation you can SEE in the video was not reported yet."""
-    state = bus.latest()
-    inst = ai_worker.get_instant()
+    pipeline = require_pipeline(camera_id)
+    state = bus.latest(pipeline.camera_id)
+    inst = pipeline.worker.get_instant()
     note = None
-    if not camera_stream.connected:
+    if not pipeline.stream.connected:
         note = "camera not connected"
     elif state is None:
         note = "no confirmed event yet - see on_screen.pending for violations that are still being verified"
-    return {"camera_connected": camera_stream.connected, "fps": round(ai_worker.fps, 1), "note": note,
-            "state": state, "last_violation": bus.latest_violation(), "on_screen": inst}
+    return {"camera_connected": pipeline.stream.connected, "fps": round(pipeline.worker.fps, 1), "note": note,
+            "state": state, "last_violation": bus.latest_violation(pipeline.camera_id), "on_screen": inst}
 
 
 @app.get("/api/v1/live/events", response_model=EventsResponse, tags=["Live Camera Analytics"])
 async def live_events(after_id: int = Query(0, ge=0, description="Return events with event_id greater than this"),
                       limit: int = Query(50, ge=1, le=500),
-                      only_violations: bool = Query(False, description="Only new confirmed violations")):
+                      only_violations: bool = Query(False, description="Only new confirmed violations"),
+                      camera_id: Optional[int] = Query(None, description="Only this camera (default: all)")):
     """Polling endpoint for the backend. Remember the largest `event_id` you received and pass it as `after_id` next time."""
-    return {"last_event_id": bus.latest_id(), "events": bus.since(after_id, limit, only_violations)}
+    return {"last_event_id": bus.latest_id(), "events": bus.since(after_id, limit, only_violations, camera_id)}
 
 
 @app.get("/api/v1/live/events/stream", tags=["Live Camera Analytics"])
@@ -646,12 +776,16 @@ async def job_status(job_id: str):
 # ----------------------------------------------------------------------------------------------
 # 1. Binary WebSocket for Zero-Latency Raw Frame Streaming (Fastest possible in browser)
 @app.websocket("/ws/stream/raw")
-async def raw_binary_stream(websocket: WebSocket):
+async def raw_binary_stream(websocket: WebSocket, camera_id: Optional[int] = None):
+    pipeline = pipeline_for(camera_id)
+    if pipeline is None:
+        await websocket.close(code=4404)
+        return
     await websocket.accept()
     last_seq = -1
     try:
-        while True:
-            seq, jpeg_bytes, _ = ai_worker.get_frame()
+        while pipeline.worker.running:
+            seq, jpeg_bytes, _ = pipeline.worker.get_frame()
             if jpeg_bytes is None or seq == last_seq:
                 await asyncio.sleep(0.002)
                 continue
@@ -663,19 +797,23 @@ async def raw_binary_stream(websocket: WebSocket):
 
 # 2. JSON WebSocket for Frontend Dashboard (Image + Event-Driven Alerts)
 @app.websocket("/ws/analyze/live")
-async def live_stream_endpoint(websocket: WebSocket):
+async def live_stream_endpoint(websocket: WebSocket, camera_id: Optional[int] = None):
+    pipeline = pipeline_for(camera_id)
+    if pipeline is None:
+        await websocket.close(code=4404)
+        return
     await websocket.accept()
     last_seq = -1
     last_event_id = bus.latest_id()          # each connection tracks its own position
     try:
-        while True:
-            seq, jpeg_bytes, fps = ai_worker.get_frame()
+        while pipeline.worker.running:
+            seq, jpeg_bytes, fps = pipeline.worker.get_frame()
             if jpeg_bytes is None or seq == last_seq:
                 await asyncio.sleep(0.002)
                 continue
 
             last_seq = seq
-            events = bus.since(last_event_id, 100)
+            events = bus.since(last_event_id, 100, camera_id=pipeline.camera_id)
             stats = {}
             if events:
                 last_event_id = events[-1]["event_id"]
@@ -697,14 +835,26 @@ async def live_stream_endpoint(websocket: WebSocket):
 
 
 # 3. Standard MJPEG Stream Endpoint (640x360) - open it in a browser tab / <img>, Swagger cannot display it
+@app.get("/api/v1/cameras/{camera_id}/stream", tags=["Live Camera Streaming"])
+async def camera_mjpeg(camera_id: int, request: Request):
+    """One camera's annotated video (MJPEG). The API's GET /api/Cameras/{id}/live can relay it."""
+    return _mjpeg(require_pipeline(camera_id), request)
+
+
 @app.get("/api/v1/stream/video", tags=["Live Camera Streaming"])
-async def mjpeg_video_feed():
+async def mjpeg_video_feed(request: Request, camera_id: Optional[int] = CAMERA_QUERY):
+    return _mjpeg(require_pipeline(camera_id), request)
+
+
+def _mjpeg(pipeline: CameraPipeline, request: Request):
     async def generate_frames():
         last_seq = -1
-        while True:
-            seq, jpeg_bytes, _ = ai_worker.get_frame()
+        while pipeline.worker.running:
+            if await request.is_disconnected():
+                break
+            seq, jpeg_bytes, _ = pipeline.worker.get_frame()
             if jpeg_bytes is None or seq == last_seq:
-                await asyncio.sleep(0.002)
+                await asyncio.sleep(0.01)
                 continue
 
             last_seq = seq
@@ -743,7 +893,7 @@ async def fast_live_viewer():
             const canvas = document.getElementById('canvas');
             const ctx = canvas.getContext('2d');
             const status = document.getElementById('status');
-            const ws = new WebSocket(`ws://${location.host}/ws/stream/raw`);
+            const ws = new WebSocket(`ws://${location.host}/ws/stream/raw${location.search}`);   // /live?camera_id=3
             ws.binaryType = 'arraybuffer';
             let frames = 0, lastTime = performance.now();
 

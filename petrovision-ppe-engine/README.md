@@ -364,31 +364,56 @@ The script uses Ultralytics export with `dynamic=True`. Verify that the resultin
 
 ## 🔗 PetroVision Backend Integration
 
-The engine can report straight to the PetroVision API (ASP.NET Core). Set three variables in `.env` (see `.env.example`):
+The engine watches **every camera added in the PetroVision dashboard**. Set two variables in `.env` (see `.env.example`):
 
 | Variable | Value |
 |---|---|
 | `BACKEND_URL` | API address, e.g. `http://localhost:5187` |
 | `BACKEND_API_KEY` | the API's `Detection:ApiKey` |
-| `CAMERA_ID` | this camera's `Id` in the backend (`GET /api/Cameras`) |
 
-What happens then:
+Nothing is set per camera. Every `BACKEND_CAMERAS_SEC` (15 s) the engine reads `GET /api/Detections/cameras` and
+follows it (`app/integrations/fleet.py`):
+
+| In the dashboard | In the engine |
+|---|---|
+| A camera is added | A pipeline starts for it: stream reader, its own person tracker and fire/smoke history, heartbeat |
+| Its stream URL changes | Only that camera's pipeline restarts on the new address |
+| Models or thresholds change | Applied to the running pipeline (PPE off = no PPE inference for that camera) |
+| It is removed | Its pipeline stops |
+| The API cannot be reached | Nothing stops; cameras keep being watched and detections are queued and retried |
+
+The heavy models (RT-DETR, CLIP, YOLO fire/smoke) are loaded once and shared by all cameras. How many cameras
+one engine keeps up with depends on the machine; `MAX_CAMERAS` (0 = no limit) caps it, and the cameras left out
+are listed in `GET /api/v1/health`.
 
 | Engine event | Backend call | Result in the dashboard |
 |---|---|---|
 | A worker's PPE violation is **confirmed** (3 s rule) | `POST /api/Detections` (multipart) — `type=PPE`, confidence, `reason` ("Missing helmet & vest"), `trackId`, annotated snapshot | Alert with evidence image, pushed live over SignalR |
 | Fire confirmed (2 s) | `POST /api/Detections` — `type=Fire` + snapshot | **Incident** (Owner notified too) |
 | Smoke confirmed (5 s) | `POST /api/Detections` — `type=Smoke` + snapshot | **High** alert (early warning) |
-| Every 10 s | `POST /api/Detections/heartbeat` — online + fps | Camera Online/Offline + FPS |
-| Every 30 s | `GET /api/Detections/config/{CAMERA_ID}` | Models disabled for this camera in the dashboard are not sent (fire/smoke model is not even run) |
+| Every 10 s, per camera | `POST /api/Detections/heartbeat` — online + fps | Camera Online/Offline + FPS |
 
-Sending is done by a background queue (`app/integrations/backend_client.py`): it never blocks the video loop, retries network/5xx errors and logs 4xx (wrong key, unknown camera). `GET /api/v1/health` shows the client status (`backend`) and the fire/smoke detector (`fire_smoke`).
+Sending is done by a background queue per camera (`app/integrations/backend_client.py`): it never blocks the video
+loop, retries network/5xx errors and logs 4xx (wrong key, unknown camera).
 
-**Live view in the dashboard:** set the camera's *Live stream URL* in the backend to this engine's MJPEG endpoint (e.g. `http://ai-engine:8000/api/v1/stream/video`). The API relays it to signed-in users of the camera's department (`GET /api/Cameras/{id}/live`), so this service can stay on the internal network.
+| Engine endpoint | |
+|---|---|
+| `GET /api/v1/cameras` | Every camera watched: connected, fps, models, backend status |
+| `GET /api/v1/cameras/{id}/stream` | That camera's annotated video (MJPEG) |
+| `GET /api/v1/health` | Cameras watched / connected / left out, last camera-list refresh |
+| `/api/v1/live/stats`, `/api/v1/stream/video`, `/ws/*`, `/live` | Take `?camera_id=` (default: the first camera) |
 
-**One engine per camera:** the tracker and confirmation state are per stream, so run one container per camera with its own `RTSP_CAMERA_URL` and `CAMERA_ID`.
+**Live view in the dashboard:** set the camera's *AI live view* in the dashboard to
+`http://ai-engine:8000/api/v1/cameras/{id}/stream`. The API relays it to signed-in users of the camera's
+department (`GET /api/Cameras/{id}/live`), so this service can stay on the internal network.
+
+**Without the API** (`BACKEND_URL` empty) the engine watches the single camera in `RTSP_CAMERA_URL` and reports nowhere.
 
 ### 📷 Camera sources
+
+Cameras added in the dashboard use their stream URL (rtsp, rtsps, rtmp, http, https). A **USB webcam** cannot
+be added there; set `CAMERA_ID` (the dashboard camera it stands for) and `RTSP_CAMERA_URL` to the device, and that
+camera reads from it instead.
 
 `RTSP_CAMERA_URL` accepts an IP camera (`rtsp://...`), an HTTP stream such as the *IP Webcam* phone app (`http://PHONE_IP:8080/video`), a video file, or a **USB webcam**: `0` on Windows, `/dev/video0` on Linux. USB webcams are opened in MJPG mode at `CAMERA_WIDTH`×`CAMERA_HEIGHT` (default 1280×720) so they deliver their full frame rate. In Docker on Linux, pass the device into the container (`devices: ["/dev/video0:/dev/video0"]`); Docker Desktop on Windows/macOS cannot pass USB cameras, so use an IP/phone camera there.
 
@@ -402,7 +427,9 @@ The YOLO26s model from `../petrovision-fire-smoke-detection` (classes `fire`, `s
 python -m unittest discover -s tests -v
 ```
 
-The tests use fakes only (no weights, camera or GPU): backend client (multipart + snapshot, retries, heartbeat, config), the fire/smoke confirmation rules and camera source parsing.
+The tests use fakes only (no weights, camera or GPU): backend client (camera list, multipart + snapshot, retries,
+heartbeat, config), following the dashboard's cameras (fleet + the whole app with fake models), the fire/smoke
+confirmation rules and camera source parsing. `tests/test_main_fleet.py` needs `httpx` (`pip install httpx`).
 
 ---
 

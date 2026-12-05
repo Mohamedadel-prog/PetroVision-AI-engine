@@ -1,4 +1,4 @@
-"""Opens the camera given in RTSP_CAMERA_URL.
+"""Opens a camera source: a dashboard camera's stream URL, or RTSP_CAMERA_URL.
 
 Accepted values:
   rtsp://... | http://... | a video file    -> FFmpeg (IP cameras, phone apps, recordings)
