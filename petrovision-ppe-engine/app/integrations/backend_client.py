@@ -1,13 +1,16 @@
 """PetroVision backend client (the ASP.NET Core API).
 
-Three background threads, all optional and all non-blocking for the AI loop:
+One client per camera. Background threads, all non-blocking for the AI loop:
   * sender     - POST /api/Detections (multipart: fields + JPEG snapshot), retried with backoff
   * heartbeat  - POST /api/Detections/heartbeat every BACKEND_HEARTBEAT_SEC (camera online + fps)
-  * config     - GET  /api/Detections/config/{cameraId} every BACKEND_CONFIG_SEC (enabled models, thresholds)
+  * config     - GET  /api/Detections/config/{cameraId} every config_sec (enabled models, thresholds);
+                 off (config_sec=0) when the camera list already brings the config (see fleet.py)
+
+list_cameras() reads GET /api/Detections/cameras: every camera the engine should watch.
 
 Configured from the environment (see .env.example):
-  BACKEND_URL=http://localhost:5187     BACKEND_API_KEY=<Detection:ApiKey of the API>     CAMERA_ID=2
-If any of the three is missing the client is disabled and every call is a no-op.
+  BACKEND_URL=http://localhost:5187     BACKEND_API_KEY=<Detection:ApiKey of the API>
+Without both the client is disabled and every call is a no-op.
 
 Only the standard library is used (urllib), so no new dependency.
 """
@@ -29,7 +32,8 @@ class BackendClient:
         self.base_url = (base_url or "").rstrip("/")
         self.api_key = api_key or ""
         self.camera_id = camera_id
-        self.enabled = bool(self.base_url and self.api_key and camera_id)
+        self.connected_to_api = bool(self.base_url and self.api_key)    # can list cameras
+        self.enabled = bool(self.connected_to_api and camera_id)          # can report for one camera
         self.heartbeat_sec = heartbeat_sec
         self.config_sec = config_sec
         self.timeout = timeout
@@ -48,12 +52,40 @@ class BackendClient:
             print("Backend client disabled (set BACKEND_URL, BACKEND_API_KEY and CAMERA_ID to enable it)")
             return
         self._running = True
-        for target, args in ((self._send_loop, ()), (self._heartbeat_loop, (status_fn,)), (self._config_loop, ())):
+        loops = [(self._send_loop, ()), (self._heartbeat_loop, (status_fn,))]
+        if self.config_sec > 0:
+            loops.append((self._config_loop, ()))
+        for target, args in loops:
             threading.Thread(target=target, args=args, daemon=True).start()
         print(f"Backend client -> {self.base_url} (camera {self.camera_id})")
 
     def stop(self):
+        """Ends the threads (the sender after the detection it is sending, if any)."""
         self._running = False
+        try:
+            self._queue.put_nowait(None)    # wakes the sender up
+        except queue.Full:
+            pass
+
+    def set_config(self, config: dict):
+        """Applies a camera's settings as the API sends them (enabled models, thresholds)."""
+        models = {m["type"]: m for m in (config or {}).get("models", []) if "type" in m}
+        with self._lock:
+            self._models = models
+        self.stats["config_loaded_at"] = time.strftime("%Y-%m-%dT%H:%M:%S")
+
+    def list_cameras(self) -> Optional[list]:
+        """Every camera the engine should watch, or None when the API cannot be asked (keep what runs)."""
+        if not self.connected_to_api:
+            return None
+        code, payload = self._request("GET", "/api/Detections/cameras")
+        if code == 200 and isinstance(payload, list):
+            return payload
+        if code is not None:
+            self.stats["last_error"] = f"cameras HTTP {code}: {payload}"
+            if code == 401:
+                print("Backend refused the API key - BACKEND_API_KEY must equal the API's Detection:ApiKey")
+        return None
 
     def model_enabled(self, detection_type: str) -> bool:
         """False only when the backend config is loaded and says the model is off / not assigned to this camera.
@@ -104,6 +136,8 @@ class BackendClient:
     def _send_loop(self):
         while self._running:
             item = self._queue.get()
+            if item is None:            # stop()
+                break
             body, content_type = _multipart(item["fields"], item["snapshot"])
             for attempt in range(5):
                 code, payload = self._request("POST", "/api/Detections", body, content_type)
@@ -145,10 +179,7 @@ class BackendClient:
         while self._running:
             code, payload = self._request("GET", f"/api/Detections/config/{self.camera_id}")
             if code == 200 and isinstance(payload, dict):
-                models = {m["type"]: m for m in payload.get("models", []) if "type" in m}
-                with self._lock:
-                    self._models = models
-                self.stats["config_loaded_at"] = time.strftime("%Y-%m-%dT%H:%M:%S")
+                self.set_config(payload)
             elif code is not None:
                 self.stats["last_error"] = f"config HTTP {code}: {payload}"
                 if code == 404:

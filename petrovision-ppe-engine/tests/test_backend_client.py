@@ -18,6 +18,7 @@ API_KEY = "test-key-0123456789"
 class FakeApi(BaseHTTPRequestHandler):
     detections, heartbeats = [], []
     fail_next = 0                    # answer 500 this many times
+    camera_lists = 0
     models = [{"type": "PPE", "isEnabled": True, "confidenceThreshold": 0.7, "cooldownMinutes": 2},
               {"type": "Fire", "isEnabled": False, "confidenceThreshold": 0.6, "cooldownMinutes": 2}]
 
@@ -35,6 +36,10 @@ class FakeApi(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.headers.get("X-Api-Key") != API_KEY:
             return self._reply(401, {"detail": "Invalid or missing API key."})
+        if self.path == "/api/Detections/cameras":
+            FakeApi.camera_lists += 1
+            return self._reply(200, [{"cameraId": 2, "name": "Cam 2", "streamUrl": "rtsp://admin:pw@10.0.0.2/stream1",
+                                      "models": FakeApi.models}])
         if self.path == "/api/Detections/config/2":
             return self._reply(200, {"cameraId": 2, "name": "Cam 2", "models": FakeApi.models})
         return self._reply(404, {"detail": "Camera not found."})
@@ -149,6 +154,38 @@ class BackendClientTests(unittest.TestCase):
         self.assertFalse(client.model_enabled("Smoke"))                  # not assigned to this camera
         self.assertEqual(client.threshold("Fire", 0.5), 0.6)
         self.assertEqual(client.threshold("Smoke", 0.5), 0.5)
+
+    def test_lists_the_cameras_to_watch(self):
+        client = BackendClient(self.url, API_KEY, None)
+        cameras = client.list_cameras()
+        self.assertEqual([c["cameraId"] for c in cameras], [2])
+        self.assertEqual(cameras[0]["streamUrl"], "rtsp://admin:pw@10.0.0.2/stream1")
+
+    def test_no_list_without_the_api_or_with_a_wrong_key(self):
+        self.assertIsNone(BackendClient("", "", None).list_cameras())
+        wrong = BackendClient(self.url, "wrong-key-000000000", None)
+        self.assertIsNone(wrong.list_cameras())
+        self.assertIn("401", wrong.stats["last_error"])
+        unreachable = BackendClient("http://127.0.0.1:9", API_KEY, None, timeout=1)
+        self.assertIsNone(unreachable.list_cameras())
+        self.assertFalse(unreachable.stats["reachable"])
+
+    def test_config_from_the_camera_list_needs_no_polling(self):
+        client = BackendClient(self.url, API_KEY, 2, heartbeat_sec=0.2, config_sec=0, timeout=2)
+        client.set_config({"models": [{"type": "Smoke", "isEnabled": True, "confidenceThreshold": 0.5}]})
+        client.start(lambda: (True, 5.0))
+        self.addCleanup(client.stop)
+        self.assertTrue(wait_for(lambda: FakeApi.heartbeats))
+        self.assertTrue(client.model_enabled("Smoke"))
+        self.assertFalse(client.model_enabled("PPE"))           # no config poll replaced it
+
+    def test_stop_ends_the_sender(self):
+        client = self.make()
+        client.stop()
+        time.sleep(0.3)
+        self.assertTrue(client.send_detection("PPE", 0.9))       # queued, but nobody sends it any more
+        time.sleep(0.5)
+        self.assertEqual(FakeApi.detections, [])
 
     def test_unknown_camera_is_reported(self):
         client = self.make(camera_id=99)
