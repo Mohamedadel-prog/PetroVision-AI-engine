@@ -26,11 +26,14 @@ COLORS = {"Fire": (0, 69, 255), "Smoke": (170, 170, 170)}      # BGR: orange-red
 class FireSmokeDetector:
     def __init__(self, weights: str, device: Optional[str] = None, conf: float = 0.35, imgsz: int = 640,
                  fire_hold: float = 2.0, smoke_hold: float = 5.0, ratio: float = 0.7, cooldown: float = 60.0,
-                 min_samples: int = 3, model=None):
+                 min_samples: int = 3, model=None, model_lock: Optional[threading.Lock] = None):
         if model is None:
             from ultralytics import YOLO          # YOLO26 needs ultralytics >= 8.4
             model = YOLO(weights)
         self.model = model
+        self.weights = weights
+        # One model, many cameras: ultralytics predictors are not thread-safe, so calls take turns.
+        self._model_lock = model_lock or threading.Lock()
         self.device = device
         self.conf = conf
         self.imgsz = imgsz
@@ -59,7 +62,8 @@ class FireSmokeDetector:
         now = time.monotonic() if now is None else now
         enabled = set(enabled)
         t0 = time.perf_counter()
-        result = self.model.predict(frame, conf=self.conf, imgsz=self.imgsz, device=self.device, verbose=False)[0]
+        with self._model_lock:
+            result = self.model.predict(frame, conf=self.conf, imgsz=self.imgsz, device=self.device, verbose=False)[0]
         self.last_run_ms = (time.perf_counter() - t0) * 1000
 
         found = {t: [] for t in CLASS_TO_TYPE.values()}
@@ -120,6 +124,13 @@ class FireSmokeDetector:
             cv2.putText(frame, label, (x1 + 4, y1 - 5), cv2.FONT_HERSHEY_SIMPLEX, 0.6 * scale, (255, 255, 255), 2,
                         cv2.LINE_AA)
         return frame
+
+    def for_camera(self) -> "FireSmokeDetector":
+        """A detector for another camera: same model (loaded once), its own confirmation history."""
+        return FireSmokeDetector(self.weights, device=self.device, conf=self.conf, imgsz=self.imgsz,
+                                 fire_hold=self.hold["Fire"], smoke_hold=self.hold["Smoke"], ratio=self.ratio,
+                                 cooldown=self.cooldown, min_samples=self.min_samples, model=self.model,
+                                 model_lock=self._model_lock)
 
     def status(self) -> dict:
         return {"classes": sorted(set(self.class_types.values())), "active": dict(self._active),

@@ -114,6 +114,16 @@ class FireSmokeTests(unittest.TestCase):
         stale = self.det.draw(FRAME.copy(), now=5.0)
         self.assertEqual(int(stale.sum()), 0)              # older than 1.5 s -> nothing drawn
 
+    def test_each_camera_confirms_on_its_own_with_one_shared_model(self):
+        other = self.det.for_camera()
+        self.assertIs(other.model, self.model)                          # loaded once
+        self.model.next = [FIRE]
+        for t in (0.0, 0.5, 1.0, 1.5, 2.0):
+            self.det.detect(FRAME, now=t)                                # camera A sees fire for 2 s
+        self.assertEqual(other.detect(FRAME, now=2.0), [])               # camera B saw it once: not confirmed
+        self.assertTrue(self.det.status()["active"]["Fire"])
+        self.assertFalse(other.status()["active"]["Fire"])
+
     def test_model_without_fire_classes_is_rejected(self):
         model = FakeModel()
         model.names = {0: "person", 1: "car"}
