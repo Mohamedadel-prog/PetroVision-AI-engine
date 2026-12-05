@@ -81,10 +81,12 @@ class BackendClient:
         code, payload = self._request("GET", "/api/Detections/cameras")
         if code == 200 and isinstance(payload, list):
             return payload
-        if code is not None:
-            self.stats["last_error"] = f"cameras HTTP {code}: {payload}"
-            if code == 401:
-                print("Backend refused the API key - BACKEND_API_KEY must equal the API's Detection:ApiKey")
+        if code == 401:
+            self.stats["last_error"] = "HTTP 401: the API refused BACKEND_API_KEY (it must equal the API's Detection:ApiKey)"
+        elif code == 404:
+            self.stats["last_error"] = "HTTP 404: this API has no /api/Detections/cameras (update and rebuild the API)"
+        elif code is not None:
+            self.stats["last_error"] = f"HTTP {code}: {payload}"
         return None
 
     def model_enabled(self, detection_type: str) -> bool:

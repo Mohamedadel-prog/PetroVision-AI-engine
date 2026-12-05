@@ -424,8 +424,30 @@ class CameraPipeline:
 
 
 api_client = BackendClient(BACKEND_URL, BACKEND_API_KEY, None)
+camera_list_problem: Optional[str] = None      # why the last camera-list read failed (None = it worked)
+
+
+def list_cameras() -> Optional[list]:
+    """GET /api/Detections/cameras, saying in the log when it starts or stops working (not on every poll)."""
+    global camera_list_problem
+    cameras = api_client.list_cameras()
+    if cameras is None:
+        problem = api_client.stats.get("last_error") or "no answer"
+        if problem != camera_list_problem:
+            print(f"Cannot read the camera list from {BACKEND_URL}: {problem} - retrying every {CAMERAS_SEC:g} s")
+        camera_list_problem = problem
+    else:
+        if camera_list_problem is not None:
+            print(f"Camera list read again ({len(cameras)} camera(s))")
+        elif fleet.last_sync is None:
+            print(f"Camera list: {len(cameras)} camera(s) - " + (", ".join(
+                f"{c.get('cameraId')} {c.get('name')}" for c in cameras) or "none yet, add them in the dashboard"))
+        camera_list_problem = None
+    return cameras
+
+
 if api_client.connected_to_api:
-    fleet = CameraFleet(api_client.list_cameras, CameraPipeline, interval=CAMERAS_SEC,
+    fleet = CameraFleet(list_cameras, CameraPipeline, interval=CAMERAS_SEC,
                         local_sources={CAMERA_ID: LOCAL_SOURCE} if CAMERA_ID and LOCAL_SOURCE else None,
                         max_cameras=MAX_CAMERAS)
     print(f"Watching every camera listed by {BACKEND_URL} (refreshed every {CAMERAS_SEC:g} s)")
@@ -519,6 +541,7 @@ class HealthResponse(BaseModel):
     cameras_connected: int
     cameras_skipped: list[int] = Field([], description="Over MAX_CAMERAS: listed by the API but not watched")
     camera_list_refreshed_at: Optional[str] = None
+    camera_list_problem: Optional[str] = Field(None, description="Why the camera list cannot be read from the API (null = fine)")
     fps: float = Field(..., description="Of the first camera")
     uptime_seconds: int
     queued_video_jobs: int
@@ -609,7 +632,7 @@ async def health():
         status="no_cameras" if not pipelines else "ok" if connected == len(pipelines) else "degraded",
         version=app.version, device=engine.device, camera_connected=connected > 0,
         cameras_watched=len(pipelines), cameras_connected=connected, cameras_skipped=fleet.skipped,
-        camera_list_refreshed_at=fleet.last_sync,
+        camera_list_refreshed_at=fleet.last_sync, camera_list_problem=camera_list_problem,
         fps=round(first.worker.fps, 1) if first else 0.0, uptime_seconds=int(time.time() - STARTED_AT),
         queued_video_jobs=queued,
         fire_smoke=fire_smoke.status() if fire_smoke is not None else None,
