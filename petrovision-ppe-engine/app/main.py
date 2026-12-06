@@ -41,7 +41,7 @@ import cv2
 import torch
 from fastapi import FastAPI, UploadFile, File, WebSocket, WebSocketDisconnect, HTTPException, Request, Query
 from fastapi.staticfiles import StaticFiles
-from fastapi.responses import StreamingResponse, HTMLResponse
+from fastapi.responses import StreamingResponse, HTMLResponse, Response
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 from typing import Optional
@@ -867,29 +867,50 @@ async def live_stream_endpoint(websocket: WebSocket, camera_id: Optional[int] = 
 
 
 # 3. Standard MJPEG Stream Endpoint (640x360) - open it in a browser tab / <img>, Swagger cannot display it
+FPS_QUERY = Query(None, ge=1, le=30, description="Most frames per second to send (default: every frame)")
+
+
 @app.get("/api/v1/cameras/{camera_id}/stream", tags=["Live Camera Streaming"])
-async def camera_mjpeg(camera_id: int, request: Request):
-    """One camera's annotated video (MJPEG). The API's GET /api/Cameras/{id}/live can relay it."""
-    return _mjpeg(require_pipeline(camera_id), request)
+async def camera_mjpeg(camera_id: int, request: Request, fps: Optional[float] = FPS_QUERY):
+    """One camera's annotated video (MJPEG). The API's GET /api/Cameras/{id}/live relays it (at 12 fps)."""
+    return _mjpeg(require_pipeline(camera_id), request, fps)
+
+
+@app.get("/api/v1/cameras/{camera_id}/snapshot", tags=["Live Camera Streaming"],
+         responses={200: {"content": {"image/jpeg": {}}, "description": "The latest annotated frame"},
+                    404: {"description": "Not watched, or no picture while it is not streaming"}})
+async def camera_snapshot(camera_id: int):
+    """The camera's latest annotated frame (640x360 JPEG, already encoded: costs nothing to serve).
+    The API's GET /api/Cameras/{id}/snapshot keeps it a second and shares it between viewers."""
+    pipeline = require_pipeline(camera_id)
+    _, jpeg_bytes, _ = pipeline.worker.get_frame()
+    if jpeg_bytes is None or not pipeline.stream.connected:
+        raise HTTPException(status_code=404, detail="No picture from this camera right now")
+    return Response(content=jpeg_bytes, media_type="image/jpeg", headers={"Cache-Control": "no-store"})
 
 
 @app.get("/api/v1/stream/video", tags=["Live Camera Streaming"])
-async def mjpeg_video_feed(request: Request, camera_id: Optional[int] = CAMERA_QUERY):
-    return _mjpeg(require_pipeline(camera_id), request)
+async def mjpeg_video_feed(request: Request, camera_id: Optional[int] = CAMERA_QUERY, fps: Optional[float] = FPS_QUERY):
+    return _mjpeg(require_pipeline(camera_id), request, fps)
 
 
-def _mjpeg(pipeline: CameraPipeline, request: Request):
+def _mjpeg(pipeline: CameraPipeline, request: Request, fps: Optional[float] = None):
+    min_gap = 1.0 / fps if fps else 0.0     # fewer frames for a viewer that does not need them all (less bandwidth)
+
     async def generate_frames():
         last_seq = -1
+        last_sent = 0.0
         while pipeline.worker.running:
             if await request.is_disconnected():
                 break
             seq, jpeg_bytes, _ = pipeline.worker.get_frame()
-            if jpeg_bytes is None or seq == last_seq:
-                await asyncio.sleep(0.01)
+            wait = min_gap - (time.monotonic() - last_sent)
+            if jpeg_bytes is None or seq == last_seq or wait > 0:
+                await asyncio.sleep(max(0.01, wait if wait > 0 else 0))
                 continue
 
             last_seq = seq
+            last_sent = time.monotonic()
             header = (
                 f"--frame\r\n"
                 f"Content-Type: image/jpeg\r\n"

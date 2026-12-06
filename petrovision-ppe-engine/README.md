@@ -399,13 +399,15 @@ loop, retries network/5xx errors and logs 4xx (wrong key, unknown camera).
 | Engine endpoint | |
 |---|---|
 | `GET /api/v1/cameras` | Every camera watched: connected, fps, models, backend status |
-| `GET /api/v1/cameras/{id}/stream` | That camera's annotated video (MJPEG) |
+| `GET /api/v1/cameras/{id}/stream?fps=12` | That camera's annotated video (MJPEG); `fps` caps the frames sent (1–30) |
+| `GET /api/v1/cameras/{id}/snapshot` | Its latest annotated frame (JPEG, already encoded); 404 while it is not streaming |
 | `GET /api/v1/health` | Cameras watched / connected / left out, last camera-list refresh |
 | `/api/v1/live/stats`, `/api/v1/stream/video`, `/ws/*`, `/live` | Take `?camera_id=` (default: the first camera) |
 
-**Live view in the dashboard:** set the camera's *AI live view* in the dashboard to
-`http://ai-engine:8000/api/v1/cameras/{id}/stream`. The API relays it to signed-in users of the camera's
-department (`GET /api/Cameras/{id}/live`), so this service can stay on the internal network.
+**Live view in the dashboard:** nothing to set. The API (`AiEngine:Url`) relays every camera's stream at 12 fps
+(`GET /api/Cameras/{id}/live`) and its snapshots, kept one second and shared by all viewers
+(`GET /api/Cameras/{id}/snapshot`), to signed-in users of the camera's department, so this service can stay on
+the internal network.
 
 **Without the API** (`BACKEND_URL` empty) the engine watches the single camera in `RTSP_CAMERA_URL` and reports nowhere.
 

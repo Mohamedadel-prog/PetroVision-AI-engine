@@ -174,6 +174,14 @@ class MainFleetTests(unittest.TestCase):
         self.assertTrue(wait_for(lambda: any(h["cameraId"] == 6 and h["isOnline"] for h in FakeApi.heartbeats)))
 
         self.assertEqual(self.client.get("/api/v1/live/stats", params={"camera_id": 6}).status_code, 200)
+
+        # The grid's picture: the latest encoded frame, as is.
+        self.assertTrue(wait_for(lambda: self.main.fleet.get(6).worker.get_frame()[1] is not None))
+        shot = self.client.get("/api/v1/cameras/6/snapshot")
+        self.assertEqual(shot.status_code, 200)
+        self.assertEqual(shot.headers["content-type"], "image/jpeg")
+        self.assertEqual(shot.content[:2], b"\xff\xd8")
+        self.assertEqual(self.client.get("/api/v1/cameras/1/snapshot").status_code, 404)    # removed
         self.assertEqual(self.client.get("/api/v1/cameras/1/stream").status_code, 404)
 
 
