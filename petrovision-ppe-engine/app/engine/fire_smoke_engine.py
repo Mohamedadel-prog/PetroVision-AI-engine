@@ -10,7 +10,8 @@ An event is raised only when the hazard is confirmed over time (a single frame n
   * Fire : present in >= FIRE_SMOKE_RATIO of the samples of the last FIRE_HOLD_SEC  (default 2 s)
   * Smoke: present in >= FIRE_SMOKE_RATIO of the samples of the last SMOKE_HOLD_SEC (default 5 s)
     (longer: on the validation set most false positives on background were "smoke" - steam, dust, fog)
-After an event the same hazard is not reported again until it has cleared, and never within FIRE_SMOKE_COOLDOWN_SEC.
+Fire waits for the hazard to clear before another report. Confirmed smoke is reported periodically so the API
+can raise a fresh warning after an operator acknowledges the previous one. Reports respect FIRE_SMOKE_COOLDOWN_SEC.
 
 In the backend, Fire creates an incident and Smoke a High alert.
 """
@@ -99,7 +100,9 @@ class FireSmokeDetector:
             spans_window = now - history[0][0] >= self.hold[hazard] * 0.75
             confirmed = len(history) >= self.min_samples and spans_window and share >= self.ratio
 
-            if confirmed and not self._active[hazard] and now - self._last_event[hazard] >= self.cooldown:
+            repeat_smoke = hazard == "Smoke" and bool(items)
+            report_due = now - self._last_event[hazard] >= self.cooldown
+            if confirmed and report_due and (repeat_smoke or (hazard == "Fire" and not self._active[hazard])):
                 self._active[hazard] = True
                 self._last_event[hazard] = now
                 events.append({
