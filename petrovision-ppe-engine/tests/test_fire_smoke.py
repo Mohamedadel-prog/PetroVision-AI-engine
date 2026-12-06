@@ -98,6 +98,11 @@ class FireSmokeTests(unittest.TestCase):
         events, _ = self.run_for(3.0, [FIRE], start=70.0)   # after the cooldown
         self.assertEqual(len(events), 1)
 
+    def test_sustained_smoke_is_reported_again_after_the_cooldown(self):
+        events, _ = self.run_for(70.0, [SMOKE])
+        self.assertEqual([event["type"] for _, event in events], ["Smoke", "Smoke"])
+        self.assertGreaterEqual(events[1][0] - events[0][0], 60.0)
+
     def test_fire_and_smoke_are_independent(self):
         events, _ = self.run_for(6.0, [FIRE, SMOKE])
         self.assertEqual(sorted(e["type"] for _, e in events), ["Fire", "Smoke"])
