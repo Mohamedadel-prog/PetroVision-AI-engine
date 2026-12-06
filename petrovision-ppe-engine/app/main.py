@@ -316,6 +316,7 @@ class AIWorkerThread:
         # Compact JPEG quality (60) for instant encoding and minimal network payload
         encode_params = [int(cv2.IMWRITE_JPEG_QUALITY), 60]
         last_frame_ref = None
+        last_output = None          # when the previous frame was finished: fps = frames really delivered per second
 
         while self.running:
             ret, frame = self.stream.read()
@@ -324,7 +325,6 @@ class AIWorkerThread:
                 continue
 
             last_frame_ref = frame
-            t0 = time.perf_counter()
             run_ppe = self.backend.model_enabled("PPE")      # turned off in the dashboard: no PPE inference at all
 
             try:
@@ -346,7 +346,14 @@ class AIWorkerThread:
             _, buffer = cv2.imencode('.jpg', display_frame, encode_params)
             jpeg_bytes = buffer.tobytes()
 
-            current_fps = 1.0 / max(time.perf_counter() - t0, 0.001)
+            now = time.perf_counter()
+            if last_output is not None:
+                # Smoothed rate of finished frames (not 1 / processing time, which said 400 fps when PPE is off)
+                instant = 1.0 / max(now - last_output, 0.001)
+                current_fps = instant if self.fps == 0 else 0.8 * self.fps + 0.2 * instant
+            else:
+                current_fps = 0.0
+            last_output = now
             with self.lock:
                 self.latest_jpeg_bytes = jpeg_bytes
                 self.frame_seq += 1
