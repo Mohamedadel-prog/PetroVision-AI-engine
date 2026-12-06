@@ -114,6 +114,17 @@ class FireSmokeTests(unittest.TestCase):
         stale = self.det.draw(FRAME.copy(), now=5.0)
         self.assertEqual(int(stale.sum()), 0)              # older than 1.5 s -> nothing drawn
 
+    def test_boxes_below_the_cameras_alert_threshold_do_not_count(self):
+        # FIRE is detected at 0.80: with "Alert from 85%" it never confirms, with 70% it does.
+        self.model.next = [FIRE]
+        events = [e for t in (0.0, 0.5, 1.0, 1.5, 2.0, 2.5)
+                  for e in self.det.detect(FRAME, now=t, min_conf={"Fire": 0.85})]
+        self.assertEqual(events, [])
+        events = [e for t in (3.0, 3.5, 4.0, 4.5, 5.0)
+                  for e in self.det.detect(FRAME, now=t, min_conf={"Fire": 0.70})]
+        self.assertEqual([e["type"] for e in events], ["Fire"])
+        self.assertGreaterEqual(events[0]["confidence"], 0.70)        # what the API checks against
+
     def test_each_camera_confirms_on_its_own_with_one_shared_model(self):
         other = self.det.for_camera()
         self.assertIs(other.model, self.model)                          # loaded once

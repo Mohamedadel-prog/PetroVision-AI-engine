@@ -419,7 +419,7 @@ camera reads from it instead.
 
 ### 🔥 Fire & smoke
 
-The YOLO26s model from `../petrovision-fire-smoke-detection` (classes `fire`, `smoke`) runs in its own thread about twice per second and draws its boxes on the same live stream. Point `FIRE_SMOKE_WEIGHTS` at its `best.pt`; without it the feature is simply off. Requires `ultralytics>=8.4`.
+The YOLO26s model from `../petrovision-fire-smoke-detection` (classes `fire`, `smoke`) runs in its own thread about twice per second and draws its boxes on the same live stream. A box counts only at or above the camera's **Alert from** confidence in the dashboard (the threshold the API applies, so every confirmed event is accepted); `FIRE_SMOKE_CONF` (0.35) is the floor. The model is most accurate at about 0.46 (F1 0.94 on its validation set), so 45 % is a good setting; at 70 % many real flames are missed. When the API ignores a detection (threshold, duplicate, model off), the log says why. Point `FIRE_SMOKE_WEIGHTS` at its `best.pt`; without it the feature is simply off. Requires `ultralytics>=8.4`.
 
 ### 🧪 Tests
 

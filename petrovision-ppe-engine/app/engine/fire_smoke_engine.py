@@ -3,6 +3,9 @@
 Runs in its own thread on the same camera frames as the PPE engine, about twice per second: fire and smoke
 change slowly, so analysing every frame would only cost GPU/CPU.
 
+A box counts only at or above the camera's "Alert from" confidence set in the dashboard (min_conf), the same
+threshold the API applies, so every confirmed event is one the API accepts.
+
 An event is raised only when the hazard is confirmed over time (a single frame never alerts):
   * Fire : present in >= FIRE_SMOKE_RATIO of the samples of the last FIRE_HOLD_SEC  (default 2 s)
   * Smoke: present in >= FIRE_SMOKE_RATIO of the samples of the last SMOKE_HOLD_SEC (default 5 s)
@@ -56,11 +59,14 @@ class FireSmokeDetector:
         self.last_run_ms = 0.0
 
     # ------------------------------------------------------------------ detection
-    def detect(self, frame, now: Optional[float] = None, enabled: Iterable[str] = ("Fire", "Smoke")) -> list:
+    def detect(self, frame, now: Optional[float] = None, enabled: Iterable[str] = ("Fire", "Smoke"),
+               min_conf: Optional[dict] = None) -> list:
         """Runs the model on one frame and returns the CONFIRMED new events:
-        [{"type": "Fire"|"Smoke", "confidence": 0..1, "boxes": [(conf, (x1, y1, x2, y2)), ...]}]"""
+        [{"type": "Fire"|"Smoke", "confidence": 0..1, "boxes": [(conf, (x1, y1, x2, y2)), ...]}]
+        min_conf: {"Fire": 0.45, ...} boxes below it are ignored (default: the model's own conf)."""
         now = time.monotonic() if now is None else now
         enabled = set(enabled)
+        min_conf = min_conf or {}
         t0 = time.perf_counter()
         with self._model_lock:
             result = self.model.predict(frame, conf=self.conf, imgsz=self.imgsz, device=self.device, verbose=False)[0]
@@ -70,7 +76,7 @@ class FireSmokeDetector:
         if result.boxes is not None and len(result.boxes):
             for cls, conf, box in zip(result.boxes.cls.tolist(), result.boxes.conf.tolist(), result.boxes.xyxy.tolist()):
                 hazard = self.class_types.get(int(cls))
-                if hazard in enabled:
+                if hazard in enabled and conf >= min_conf.get(hazard, 0.0):
                     found[hazard].append((float(conf), tuple(int(v) for v in box)))
 
         with self._lock:
@@ -142,11 +148,13 @@ class FireSmokeWorker:
     hands confirmed events to `on_event(event, frame_with_boxes)`. Never blocks the PPE worker."""
 
     def __init__(self, detector: FireSmokeDetector, read_frame: Callable, on_event: Callable,
-                 enabled_types: Callable[[], Iterable[str]], interval: float = 0.5):
+                 enabled_types: Callable[[], Iterable[str]], interval: float = 0.5,
+                 min_conf: Optional[Callable[[], dict]] = None):
         self.detector = detector
         self.read_frame = read_frame
         self.on_event = on_event
         self.enabled_types = enabled_types
+        self.min_conf = min_conf or (lambda: {})
         self.interval = interval
         self.running = True
         self.errors = 0
@@ -162,7 +170,7 @@ class FireSmokeWorker:
                 ok, frame = self.read_frame()
                 if enabled and ok and frame is not None and frame is not last_frame:
                     last_frame = frame
-                    for event in self.detector.detect(frame, enabled=enabled):
+                    for event in self.detector.detect(frame, enabled=enabled, min_conf=self.min_conf()):
                         evidence = self.detector.draw(frame.copy(), max_age=float("inf"))
                         self.on_event(event, evidence)
             except Exception as e:          # a bad frame or a driver hiccup must not kill the thread

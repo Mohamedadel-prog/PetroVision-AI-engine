@@ -148,6 +148,9 @@ class BackendClient:
                     self.stats["sent"] += 1
                     if outcome.startswith("Ignored"):
                         self.stats["ignored"] += 1
+                        # not an error, but the reason nothing showed up in the dashboard
+                        print(f"Camera {self.camera_id}: backend ignored {item['fields']['type']} "
+                              f"(confidence {item['fields']['confidence']}): {outcome}")
                     self.stats["last_result"] = f"{item['fields']['type']} -> {outcome}"
                     break
                 if code is not None and 400 <= code < 500:      # bad key / unknown camera / invalid data: retrying won't help

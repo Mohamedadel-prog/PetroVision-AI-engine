@@ -385,6 +385,8 @@ class CameraPipeline:
             # skip the model entirely when both are disabled for this camera in the dashboard (saves GPU/CPU)
             enabled_types=lambda: [t for t in ("Fire", "Smoke") if self.backend.model_enabled(t)],
             interval=float(os.getenv("FIRE_SMOKE_INTERVAL_SEC", "0.5")),
+            # the camera's "Alert from" in the dashboard; the model's own conf (FIRE_SMOKE_CONF) is the floor
+            min_conf=lambda: {t: self.backend.threshold(t, 0.0) for t in ("Fire", "Smoke")},
         ) if self.fire_smoke is not None else None
         self.backend.start(lambda: (self.stream.connected, self.worker.fps))
         print(f"Camera {self.camera_id} ({self.name}): watching")
